@@ -3,45 +3,63 @@ import SwiftUI
 @testable import Cadence
 
 /// Proves the word-highlight render logic: the highlighted token — and only it —
-/// gets a background, and moving the index moves the highlight. This is the exact
-/// behavior that regressed (badge advanced but nothing lit up).
+/// gets a background, moving the index moves the highlight, AND the rendered text
+/// preserves punctuation (the bug where display was rebuilt from stripped word
+/// tokens and dropped every comma/period/quote).
 @MainActor
 struct HighlightTests {
+    private let sample = "One, two three! \"Four,\" five."
     private func tokens() -> [WordToken] {
-        Tokenizer.tokenize("One two three four five.")
+        Tokenizer.tokenize(sample)
+    }
+
+    @Test func rendersFullPunctuation() {
+        let settings = ReaderSettings()
+        let str = AttributedTextBuilder.build(
+            text: sample, tokens: tokens(), highlightedTokenIndex: -1, settings: settings)
+        let rendered = String(str.characters)
+        // Every punctuation mark from the source must survive to the display.
+        #expect(rendered == sample, "punctuation lost: '\(rendered)' != '\(sample)'")
+        #expect(rendered.contains(","))
+        #expect(rendered.contains("!"))
+        #expect(rendered.contains("\""))
+        #expect(rendered.contains("."))
     }
 
     @Test func highlightsTheTargetToken() {
         let settings = ReaderSettings()
         settings.theme = .sepia
         let t = tokens()
-        // No highlight when index is out of range.
-        #expect(!AttributedTextBuilder.hasHighlight(tokens: t, highlightedTokenIndex: -1, settings: settings))
-        // Highlight present when a real token is targeted.
-        #expect(AttributedTextBuilder.hasHighlight(tokens: t, highlightedTokenIndex: 2, settings: settings))
+        #expect(!AttributedTextBuilder.hasHighlight(
+            text: sample, tokens: t, highlightedTokenIndex: -1, settings: settings))
+        #expect(AttributedTextBuilder.hasHighlight(
+            text: sample, tokens: t, highlightedTokenIndex: 2, settings: settings))
     }
 
-    @Test func exactlyOneRunIsHighlighted() {
+    @Test func exactlyOneWordHighlighted() {
         let settings = ReaderSettings()
         settings.theme = .light
-        let t = tokens()
-        let str = AttributedTextBuilder.build(tokens: t, highlightedTokenIndex: 1, settings: settings)
+        let str = AttributedTextBuilder.build(
+            text: sample, tokens: tokens(), highlightedTokenIndex: 1, settings: settings)
+        // Exactly one contiguous highlighted run, and it's the target word.
         let highlighted = str.runs.filter { $0.backgroundColor != nil }
-        #expect(highlighted.count == 1, "expected exactly one highlighted run, got \(highlighted.count)")
+        #expect(highlighted.count == 1)
+        if let run = highlighted.first {
+            #expect(String(str[run.range].characters) == "two")
+        }
     }
 
     @Test func highlightMovesWithIndex() {
         let settings = ReaderSettings()
         let t = tokens()
-        // The highlighted run's text should differ as the index advances.
         func highlightedText(_ idx: Int) -> String? {
-            let str = AttributedTextBuilder.build(tokens: t, highlightedTokenIndex: idx, settings: settings)
+            let str = AttributedTextBuilder.build(
+                text: sample, tokens: t, highlightedTokenIndex: idx, settings: settings)
             guard let run = str.runs.first(where: { $0.backgroundColor != nil }) else { return nil }
             return String(str[run.range].characters)
         }
-        let a = highlightedText(0)
-        let b = highlightedText(3)
-        #expect(a != nil && b != nil)
-        #expect(a != b, "highlight did not move with the index (\(a ?? "nil") == \(b ?? "nil"))")
+        #expect(highlightedText(0) == "One")
+        #expect(highlightedText(2) == "three")
+        #expect(highlightedText(0) != highlightedText(2))
     }
 }
