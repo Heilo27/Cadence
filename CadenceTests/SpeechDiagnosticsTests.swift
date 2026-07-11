@@ -67,6 +67,38 @@ struct SpeechDiagnosticsTests {
         #expect(firstWord != nil, "Apple engine never emitted a word boundary")
     }
 
+    /// Pause must actually STOP progress. Regression guard for "hit pause but it
+    /// kept reading": after pause, word callbacks must stop advancing.
+    @Test func pauseStopsWordProgress() async {
+        let engine = AppleSpeechEngine()
+        // Multiple sentences so the streaming queue has look-ahead utterances —
+        // the exact condition where a queued utterance could roll on past pause.
+        let text = "One two three four five. Six seven eight nine ten. " +
+                   "Eleven twelve thirteen fourteen fifteen. Sixteen seventeen eighteen."
+        let tokens = Tokenizer.tokenize(text)
+
+        var lastIndex = -1
+        engine.onWord = { lastIndex = $0.tokenIndex }
+        engine.speak(text: text, tokens: tokens, from: 0, rate: 1.0, gender: .female)
+
+        // Wait until it's actually speaking, then pause.
+        for _ in 0..<30 where lastIndex < 0 {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        engine.pause()
+        let indexAtPause = lastIndex
+
+        // Give it ~1.5s — if pause failed, queued utterances would keep firing
+        // callbacks and lastIndex would climb well past the pause point.
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        engine.stop()
+
+        // Allow at most a tiny amount of in-flight progress (the word being
+        // spoken at the instant of pause), but not continued reading.
+        #expect(lastIndex <= indexAtPause + 1,
+                "words kept advancing after pause: \(indexAtPause) → \(lastIndex)")
+    }
+
     /// The Apple engine must fire onDidBeginAudio when it starts speaking — this
     /// is what clears the "preparing" spinner and flips the reader to .playing.
     @Test func appleEngineFiresDidBeginAudio() async {

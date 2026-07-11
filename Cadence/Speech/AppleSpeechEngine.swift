@@ -104,14 +104,18 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     /// `await` suspension points (which double-enqueues sentences).
     private var isProducing = false
 
+    /// True while paused. While paused the producer stops enqueuing and the
+    /// per-finish refill is suppressed, so audio can't roll on after the tap.
+    private var paused = false
+
     /// Enrich and enqueue sentences until we're `depth` ahead of the current
     /// playback point (or the chapter ends). Called at start and each time an
     /// utterance finishes, so the buffer stays full.
     private func fillBuffer(upTo depth: Int, run: Int, isFirstBatch: Bool) async {
-        guard !isProducing else { return }
+        guard !isProducing, !paused else { return }
         isProducing = true
         defer { isProducing = false }
-        while run == runID, produceCursor < sentences.count,
+        while run == runID, !paused, produceCursor < sentences.count,
               (produceCursor - spokenCount) < depth {
             let index = produceCursor
             let sentence = sentences[index]
@@ -161,10 +165,20 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
         synth.speak(utterance)
     }
 
-    func pause() { synth.pauseSpeaking(at: .immediate) }
-    func resume() { synth.continueSpeaking() }
+    func pause() {
+        paused = true                          // stop the producer refilling the queue
+        synth.pauseSpeaking(at: .immediate)    // halt current audio now
+    }
+    func resume() {
+        paused = false
+        synth.continueSpeaking()
+        // Top the buffer back up in case it drained while paused.
+        let run = runID
+        Task { await self.fillBuffer(upTo: self.lookAhead, run: run, isFirstBatch: false) }
+    }
     func stop() {
         runID += 1                       // invalidate any in-flight producer
+        paused = false
         sentences = []
         contexts.removeAll()
         spokenCount = 0
@@ -321,8 +335,12 @@ extension AppleSpeechEngine: AVSpeechSynthesizerDelegate {
         Task { @MainActor in
             let ctx = self.contexts.removeValue(forKey: key)
             self.spokenCount += 1
-            let run = self.runID
-            Task { await self.fillBuffer(upTo: self.lookAhead, run: run, isFirstBatch: false) }
+            // Don't refill the buffer while paused — otherwise a queued utterance
+            // finishing mid-pause would enqueue more and playback rolls on.
+            if !self.paused {
+                let run = self.runID
+                Task { await self.fillBuffer(upTo: self.lookAhead, run: run, isFirstBatch: false) }
+            }
             if ctx?.isLast == true { self.onFinishChapter?() }
         }
     }
