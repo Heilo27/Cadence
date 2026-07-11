@@ -127,6 +127,7 @@ final class ReadingSession {
         // Give the enricher this book's on-disk prosody cache and hand it to the
         // streaming engine.
         enricher.store = ProsodyStore(bookID: book.id)
+        enricher.lexicon = library.pronunciation
         appleEngine.enricher = enricher
         wireEngines()
         nowPlaying.attach(to: self)

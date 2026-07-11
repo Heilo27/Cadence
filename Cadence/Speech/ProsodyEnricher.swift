@@ -38,6 +38,10 @@ final class ProsodyEnricher {
     /// relaunch and is never recomputed. Set when a book is opened.
     var store: ProsodyStore?
 
+    /// User pronunciation corrections, applied to the final SSML so mispronounced
+    /// names/words read right. Set when a book is opened.
+    var lexicon: PronunciationLexicon?
+
     /// Reused session so the model keeps warm across sentences.
     #if canImport(FoundationModels)
     private var _session: Any?
@@ -56,6 +60,17 @@ final class ProsodyEnricher {
     /// On any failure or when disabled, returns the plain sentence wrapped in
     /// `<speak>` so the caller can uniformly build an SSML utterance.
     func enrichSentence(_ sentence: String) async -> EnrichedText {
+        let base = await enrichSentenceRaw(sentence)
+        // Apply pronunciation corrections LAST — they're user state independent of
+        // the book, so they're never baked into the disk cache, and they operate
+        // on text outside existing SSML tags.
+        guard let lexicon, lexicon.hasMatches(in: sentence) else { return base }
+        let subbed = Self.applyLexicon(lexicon, to: base.text)
+        return EnrichedText(text: subbed, wasEnriched: base.wasEnriched)
+    }
+
+    /// Enrich (or passthrough), cached, WITHOUT lexicon substitution.
+    private func enrichSentenceRaw(_ sentence: String) async -> EnrichedText {
         let trimmed = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return EnrichedText(text: Self.wrap(sentence), wasEnriched: false) }
 
@@ -85,6 +100,30 @@ final class ProsodyEnricher {
         let plain = EnrichedText(text: Self.wrap(sentence), wasEnriched: false)
         cache[sentence] = plain
         return plain
+    }
+
+    /// Apply pronunciation `<sub>` substitutions to SSML, only on text OUTSIDE
+    /// existing tags (so we don't corrupt `<break/>`/`<emphasis>` markup).
+    static func applyLexicon(_ lexicon: PronunciationLexicon, to ssml: String) -> String {
+        var out = ""
+        var insideTag = false
+        var textRun = ""
+        for ch in ssml {
+            if ch == "<" {
+                if !textRun.isEmpty { out += lexicon.applySSML(to: textRun); textRun = "" }
+                insideTag = true
+                out.append(ch)
+            } else if ch == ">" {
+                insideTag = false
+                out.append(ch)
+            } else if insideTag {
+                out.append(ch)
+            } else {
+                textRun.append(ch)
+            }
+        }
+        if !textRun.isEmpty { out += lexicon.applySSML(to: textRun) }
+        return out
     }
 
     private func generateSentence(_ sentence: String) async -> String? {
@@ -121,19 +160,30 @@ final class ProsodyEnricher {
     }
 
     private static let instructions = """
-    You add speech prosody markup to one sentence so a text-to-speech voice reads \
-    it naturally, with human pacing and inflection.
+    You add light speech prosody markup to one sentence so a text-to-speech voice \
+    reads it naturally. Be CONSERVATIVE — a good sentence often needs no markup at \
+    all. Over-marking sounds worse than plain reading.
 
     ABSOLUTE RULES — follow exactly:
     • Output the SAME words as the input, in the SAME order. Do NOT add, remove, \
     reword, translate, summarize, or correct ANY word.
     • Wrap the whole thing in a single <speak>…</speak> element.
-    • Inside, you may ONLY insert these tags between the existing words:
-      – <break time="300ms"/> for a natural pause (commas, dashes, beats).
-      – <emphasis level="moderate">word</emphasis> to stress an important word.
-      – <prosody rate="95%">…</prosody> to slow a tense or weighty passage.
-    • Do not use any other tags. Do not wrap output in code fences.
-    • If unsure, insert nothing and return just <speak>the sentence</speak>.
+    • Inside, you may ONLY insert these tags between existing words:
+      – <break time="250ms"/> — ONLY at a period, semicolon, colon, or a comma \
+    that joins two full independent clauses. NEVER at every comma.
+      – <emphasis level="moderate">word</emphasis> — at most ONE per sentence, \
+    only for a genuinely pivotal word.
+
+    NEVER break the natural flow of a phrase:
+    • A dialogue attribution reads as ONE breath with its speech — do NOT put a \
+    break before or after "said X", "she asked", "he replied", etc. \
+    Example: <speak>"And I wonder how that happened," said mom.</speak> — NO break \
+    before "said".
+    • Do not break between a subject and its verb, or before a short trailing \
+    phrase. When in doubt, insert nothing.
+
+    Do not use <prosody> or any other tag. Do not wrap output in code fences. If \
+    unsure, return just <speak>the sentence</speak> with no marks.
 
     Return only the <speak> markup, nothing else.
     """

@@ -19,15 +19,27 @@ actor ProsodyStore {
     private var dirty = false
     private var lastFlush = Date.distantPast
 
+    /// Bump when the enrichment PROMPT changes, so stale SSML from an older prompt
+    /// is discarded rather than replayed. v2 = conservative-breaks prompt.
+    static let promptVersion = 2
+
     init(bookID: UUID) {
         self.bookID = bookID
         let dir = URL.prosodyDirectory
-        self.fileURL = dir.appendingPathComponent("\(bookID.uuidString).json")
+        self.fileURL = dir.appendingPathComponent("\(bookID.uuidString)-v\(Self.promptVersion).json")
         if let data = try? Data(contentsOf: fileURL),
            let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
             self.map = decoded
         } else {
             self.map = [:]
+        }
+        // Best-effort cleanup of superseded caches for this book: the original
+        // unversioned file and any older prompt versions.
+        try? FileManager.default.removeItem(
+            at: dir.appendingPathComponent("\(bookID.uuidString).json"))
+        for v in 1..<Self.promptVersion {
+            try? FileManager.default.removeItem(
+                at: dir.appendingPathComponent("\(bookID.uuidString)-v\(v).json"))
         }
     }
 

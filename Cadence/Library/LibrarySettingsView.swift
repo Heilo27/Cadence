@@ -38,6 +38,21 @@ struct LibrarySettingsView: View {
                     }
                 }
 
+                Section("Speech") {
+                    NavigationLink {
+                        PronunciationView(lexicon: library.pronunciation)
+                    } label: {
+                        HStack {
+                            Label("Pronunciation", systemImage: "character.bubble")
+                            Spacer()
+                            if !library.pronunciation.entries.isEmpty {
+                                Text("\(library.pronunciation.entries.count)")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
                 Section {
                     LabeledContent("Version", value: appVersion)
                 } header: {

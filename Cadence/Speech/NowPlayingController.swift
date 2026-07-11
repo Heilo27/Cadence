@@ -132,7 +132,12 @@ final class NowPlayingController {
         if let chapter = session.currentChapter {
             info[MPMediaItemPropertyAlbumTitle] = chapter.title
         }
-        info[MPNowPlayingInfoPropertyPlaybackRate] = session.isPlaying ? session.speechRate : 0.0
+        // IMPORTANT: this is the TIMELINE rate (1.0 = normal), NOT our reading-
+        // speed setting. Publishing our reading speed here made iOS echo a rate
+        // back through changePlaybackRateCommand, randomly resetting the user's
+        // speed. Audio always plays at timeline-rate 1.0 (speed is baked into the
+        // synthesis); use 1.0 when playing, 0.0 when paused.
+        info[MPNowPlayingInfoPropertyPlaybackRate] = session.isPlaying ? 1.0 : 0.0
         // Book-level progress drives the scrubber position (approximate — we don't
         // expose a true audio timeline, but this keeps the bar sensible).
         let fraction = session.book.progress?.fractionComplete ?? 0

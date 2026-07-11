@@ -4,6 +4,7 @@ import Observation
 /// Lightweight app-wide state that isn't per-book persistence: global defaults
 /// and the currently open reading session. Persisted defaults live in
 /// UserDefaults via `@ObservationIgnored` bridges so they survive relaunch.
+@MainActor
 @Observable
 final class LibraryStore {
     /// Global fallback presentation defaults, applied to new books.
@@ -29,6 +30,9 @@ final class LibraryStore {
     var appearance: AppAppearance {
         didSet { UserDefaults.standard.set(appearance.rawValue, forKey: "appearance") }
     }
+
+    /// App-wide pronunciation corrections, shared across all books.
+    let pronunciation = PronunciationLexicon()
 
     init() {
         let d = UserDefaults.standard
