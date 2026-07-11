@@ -61,6 +61,31 @@ final class ProsodyEnricher {
     /// `<speak>` so the caller can uniformly build an SSML utterance.
     func enrichSentence(_ sentence: String) async -> EnrichedText {
         let base = await enrichSentenceRaw(sentence)
+        return applyLexiconIfNeeded(to: base, sentence: sentence)
+    }
+
+    /// Non-blocking enrichment for streaming playback.
+    ///
+    /// Returns the enriched SSML ONLY if it's already in the in-memory cache
+    /// (instant). Otherwise it returns the plain sentence immediately AND kicks
+    /// off enrichment in the background (fire-and-forget, never cancelled) so the
+    /// result is cached for next time. This is what keeps playback from starving:
+    /// we never block the audio queue on the on-device model, and we never cancel
+    /// an in-flight model call (cancellation was corrupting it — CancellationError
+    /// / unsafeForcedSync — and causing play/pause stutter).
+    func enrichSentenceNonBlocking(_ sentence: String) -> EnrichedText {
+        if mode == .foundationModel, let cached = cache[sentence] {
+            return applyLexiconIfNeeded(to: cached, sentence: sentence)
+        }
+        // Not ready → warm it in the background for next time, speak plain now.
+        if mode == .foundationModel, isModelAvailable, cache[sentence] == nil {
+            Task { [weak self] in _ = await self?.enrichSentenceRaw(sentence) }
+        }
+        let plain = EnrichedText(text: Self.wrap(sentence), wasEnriched: false)
+        return applyLexiconIfNeeded(to: plain, sentence: sentence)
+    }
+
+    private func applyLexiconIfNeeded(to base: EnrichedText, sentence: String) -> EnrichedText {
         // Apply pronunciation corrections LAST — they're user state independent of
         // the book, so they're never baked into the disk cache, and they operate
         // on text outside existing SSML tags.

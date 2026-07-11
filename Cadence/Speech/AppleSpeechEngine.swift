@@ -34,11 +34,8 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
 
     /// The prosody enricher (set by the session). When nil, everything is spoken plain.
     var enricher: ProsodyEnricher?
-    /// How many sentences to keep enriched ahead of the one being spoken.
-    private let lookAhead = 3
-    /// Deadline for enriching the very FIRST sentence before we give up and speak
-    /// it plain — keeps first-audio snappy while still trying for full prosody.
-    private let firstSentenceDeadline: TimeInterval = 1.5
+    /// How many sentences to keep queued ahead of the one being spoken.
+    private let lookAhead = 4
 
     private var sentences: [Sentence] = []
     private var chapterText: String = ""
@@ -96,7 +93,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
         let myRun = runID
         Log.speech.notice("AppleSpeech.stream — \(self.sentences.count) sentences from token \(startTokenIndex), rate=\(rate)")
 
-        Task { await self.fillBuffer(upTo: lookAhead, run: myRun, isFirstBatch: true) }
+        fillBuffer(upTo: lookAhead, run: myRun)
     }
 
     /// True while a producer loop is running, so the per-finish top-up doesn't
@@ -111,7 +108,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     /// Enrich and enqueue sentences until we're `depth` ahead of the current
     /// playback point (or the chapter ends). Called at start and each time an
     /// utterance finishes, so the buffer stays full.
-    private func fillBuffer(upTo depth: Int, run: Int, isFirstBatch: Bool) async {
+    private func fillBuffer(upTo depth: Int, run: Int) {
         guard !isProducing, !paused else { return }
         isProducing = true
         defer { isProducing = false }
@@ -119,24 +116,14 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
               (produceCursor - spokenCount) < depth {
             let index = produceCursor
             let sentence = sentences[index]
-            let isFirst = (index == 0)
             let isLast = (index == sentences.count - 1)
 
-            let ssml: String
-            if let enricher {
-                if isFirst {
-                    // First sentence: race enrichment against a short deadline so
-                    // playback starts fast even if the model is slow/cold.
-                    ssml = await withDeadline(firstSentenceDeadline) {
-                        await enricher.enrichSentence(sentence.text).text
-                    } ?? ProsodyEnricher.wrap(sentence.text)
-                } else {
-                    ssml = await enricher.enrichSentence(sentence.text).text
-                }
-            } else {
-                ssml = ProsodyEnricher.wrap(sentence.text)
-            }
-            guard run == runID else { return }   // stopped while awaiting
+            // Non-blocking: use enriched SSML if it's already cached, else speak
+            // the plain sentence NOW and warm the cache in the background. We never
+            // block the queue on the on-device model, so playback can't starve and
+            // stutter, and we never cancel an in-flight model call.
+            let ssml = enricher?.enrichSentenceNonBlocking(sentence.text).text
+                ?? ProsodyEnricher.wrap(sentence.text)
             enqueue(ssml: ssml, baseTokenIndex: sentence.firstTokenIndex, isLast: isLast)
             produceCursor += 1
         }
@@ -173,8 +160,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
         paused = false
         synth.continueSpeaking()
         // Top the buffer back up in case it drained while paused.
-        let run = runID
-        Task { await self.fillBuffer(upTo: self.lookAhead, run: run, isFirstBatch: false) }
+        fillBuffer(upTo: lookAhead, run: runID)
     }
     func stop() {
         runID += 1                       // invalidate any in-flight producer
@@ -189,22 +175,6 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
 
     func deactivateAudioSession() {
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
-    }
-
-    /// Run `work` but give up (return nil) after `seconds`. Used to bound the
-    /// first-sentence enrichment wait.
-    private func withDeadline<T: Sendable>(_ seconds: TimeInterval,
-                                           _ work: @escaping @Sendable () async -> T) async -> T? {
-        await withTaskGroup(of: T?.self) { group in
-            group.addTask { await work() }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
     }
 
     // MARK: Voice selection
@@ -338,8 +308,7 @@ extension AppleSpeechEngine: AVSpeechSynthesizerDelegate {
             // Don't refill the buffer while paused — otherwise a queued utterance
             // finishing mid-pause would enqueue more and playback rolls on.
             if !self.paused {
-                let run = self.runID
-                Task { await self.fillBuffer(upTo: self.lookAhead, run: run, isFirstBatch: false) }
+                self.fillBuffer(upTo: self.lookAhead, run: self.runID)
             }
             if ctx?.isLast == true { self.onFinishChapter?() }
         }
