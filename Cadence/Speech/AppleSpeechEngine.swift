@@ -162,6 +162,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     }
 
     func pause() { synth.pauseSpeaking(at: .immediate) }
+    func resume() { synth.continueSpeaking() }
     func stop() {
         runID += 1                       // invalidate any in-flight producer
         sentences = []

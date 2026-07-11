@@ -191,9 +191,33 @@ final class ReadingSession {
 
     // MARK: Playback
 
-    func togglePlay() { isPlaying ? pause() : play() }
+    /// True when playback was paused mid-chapter and can be resumed exactly where
+    /// it stopped (buffered audio intact). Cleared by anything that invalidates
+    /// the buffer — chapter change, voice/rate change, or a seek.
+    private var isPaused = false
+
+    func togglePlay() {
+        if isPlaying {
+            pause()
+        } else if isPaused {
+            resume()
+        } else {
+            play()
+        }
+    }
+
+    /// Resume from exactly where pause() halted — no re-synthesis, no repeated
+    /// word, no re-running enrichment.
+    private func resume() {
+        isPaused = false
+        isPlaying = true
+        playbackPhase = .playing
+        engine.resume()
+        nowPlaying.refresh()
+    }
 
     func play() {
+        isPaused = false
         guard let chapter = currentChapter else {
             Log.reader.error("play() with no current chapter (index=\(self.chapterIndex))")
             return
@@ -219,6 +243,7 @@ final class ReadingSession {
 
     func pause() {
         isPlaying = false
+        isPaused = true          // resumable — buffered audio stays intact
         playbackPhase = .idle
         engine.pause()
         saveProgress(throttled: false)
@@ -228,6 +253,7 @@ final class ReadingSession {
 
     func stopAudio() {
         isPlaying = false
+        isPaused = false
         playbackPhase = .idle
         engine.stop()
         engine.deactivateAudioSession()
@@ -247,19 +273,26 @@ final class ReadingSession {
 
     /// Speed changes mid-read: restart cleanly from the current word so the new
     /// rate takes effect immediately (AVSpeech can't retune a live utterance).
+    /// A change also invalidates any paused buffer so resume replays at the new
+    /// rate rather than continuing the stale one.
     func setSpeechRate(_ rate: Double) {
         speechRate = rate
         saveProgress(throttled: true)
+        isPaused = false
         if isPlaying {
             engine.stop()
             play()
+        } else {
+            engine.stop()   // drop stale buffered audio queued at the old rate
         }
     }
 
     func setVoice(_ gender: VoiceGender) {
         voiceGender = gender
         saveProgress(throttled: true)
+        isPaused = false
         if isPlaying { engine.stop(); play() }
+        else { engine.stop() }
     }
 
     // MARK: Navigation
@@ -267,6 +300,7 @@ final class ReadingSession {
     func goToChapter(_ index: Int) {
         guard document?.chapters.indices.contains(index) == true else { return }
         engine.stop()
+        isPaused = false          // new chapter → the paused buffer is stale
         chapterIndex = index
         highlightedTokenIndex = 0
         saveProgress(throttled: false)
@@ -283,6 +317,7 @@ final class ReadingSession {
         let maxIndex = max(0, (currentChapter?.words.count ?? 1) - 1)
         highlightedTokenIndex = min(max(0, tokenIndex), maxIndex)
         saveProgress(throttled: false)
+        isPaused = false          // seeking invalidates the paused position
         if isPlaying { engine.stop(); play() }
     }
 

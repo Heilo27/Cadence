@@ -42,6 +42,8 @@ protocol SpeechEngine: AnyObject {
     func speak(text: String, tokens: [WordToken], from startTokenIndex: Int,
                rate: Double, gender: VoiceGender)
     func pause()
+    /// Resume from exactly where pause() halted (buffered utterances intact).
+    func resume()
     func stop()
     func setRate(_ rate: Double)
     /// Release the shared audio session (and the Now Playing slot) when the user
