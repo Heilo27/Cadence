@@ -13,6 +13,5 @@ enum Log {
     static let epub = Logger(subsystem: subsystem, category: "EPUB")
     static let reader = Logger(subsystem: subsystem, category: "Reader")
     static let library = Logger(subsystem: subsystem, category: "Library")
-    static let kokoro = Logger(subsystem: subsystem, category: "Kokoro")
     static let prosody = Logger(subsystem: subsystem, category: "Prosody")
 }

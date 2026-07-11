@@ -35,6 +35,10 @@ final class NowPlayingController {
         guard !configured else { return }
         configured = true
         let center = MPRemoteCommandCenter.shared()
+        // The command center is process-global; a new reader session must not
+        // stack another set of targets on top of a previous session's. Clear
+        // first so only this controller's handlers are active.
+        for c in Self.allCommands(center) { c.removeTarget(nil) }
 
         center.playCommand.addTarget { [weak self] _ in
             self?.session?.play(); self?.refresh(); return .success
@@ -89,6 +93,22 @@ final class NowPlayingController {
 
         // Become the app that receives remote-control events.
         UIApplication.shared.beginReceivingRemoteControlEvents()
+    }
+
+    /// Remove this controller's handlers and clear the lock-screen entry. Call
+    /// when the reader closes so a stale session's closures don't linger on the
+    /// process-global command center.
+    func detach() {
+        clear()
+        for c in Self.allCommands(MPRemoteCommandCenter.shared()) { c.removeTarget(nil) }
+        configured = false
+    }
+
+    private static func allCommands(_ center: MPRemoteCommandCenter) -> [MPRemoteCommand] {
+        [center.playCommand, center.pauseCommand, center.togglePlayPauseCommand,
+         center.skipForwardCommand, center.skipBackwardCommand,
+         center.nextTrackCommand, center.previousTrackCommand,
+         center.changePlaybackRateCommand]
     }
 
     /// Move the read by ~15s worth of words in `direction` (+1 fwd, -1 back).

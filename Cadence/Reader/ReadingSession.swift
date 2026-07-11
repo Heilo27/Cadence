@@ -223,14 +223,26 @@ final class ReadingSession {
         engine.pause()
         saveProgress(throttled: false)
         nowPlaying.refresh()
+        flushProsody()
     }
 
     func stopAudio() {
         isPlaying = false
         playbackPhase = .idle
         engine.stop()
+        engine.deactivateAudioSession()
         saveProgress(throttled: false)
-        nowPlaying.clear()
+        nowPlaying.detach()
+        flushProsody()
+    }
+
+    /// Persist any pending prosody enrichment to disk. Call on pause/stop/close
+    /// and background so a completed pass is never lost (writes are otherwise
+    /// throttled to ≤1/sec and could drop the tail on exit).
+    func flushProsody() {
+        if let store = enricher.store {
+            Task { await store.flush() }
+        }
     }
 
     /// Speed changes mid-read: restart cleanly from the current word so the new
@@ -250,12 +262,6 @@ final class ReadingSession {
         if isPlaying { engine.stop(); play() }
     }
 
-    func setHDVoice(_ on: Bool) {
-        usesHDVoice = on
-        saveProgress(throttled: true)
-        if isPlaying { engine.stop(); play() }
-    }
-
     // MARK: Navigation
 
     func goToChapter(_ index: Int) {
@@ -270,9 +276,12 @@ final class ReadingSession {
     func nextChapter() { goToChapter(chapterIndex + 1) }
     func previousChapter() { goToChapter(chapterIndex - 1) }
 
-    /// Tapping a word jumps the read (and highlight) to that point.
+    /// Tapping a word (or a ±15s lock-screen skip) jumps the read to that point.
+    /// Clamped to the current chapter so a skip past the end doesn't silently
+    /// finish the chapter and teleport to the next one.
     func seekToWord(_ tokenIndex: Int) {
-        highlightedTokenIndex = tokenIndex
+        let maxIndex = max(0, (currentChapter?.words.count ?? 1) - 1)
+        highlightedTokenIndex = min(max(0, tokenIndex), maxIndex)
         saveProgress(throttled: false)
         if isPlaying { engine.stop(); play() }
     }

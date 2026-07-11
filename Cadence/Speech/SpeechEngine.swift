@@ -13,10 +13,11 @@ enum VoiceGender: String, CaseIterable, Identifiable {
     var displayName: String { self == .female ? "Female" : "Male" }
 }
 
-/// The contract every text-to-speech backend fulfills. Two implementations sit
-/// behind this: `AppleSpeechEngine` (always available, ships day one) and
-/// `KokoroSpeechEngine` (the HD neural voice). The reader talks only to this
-/// protocol, so swapping engines is a single line and never touches the UI.
+/// The contract every text-to-speech backend fulfills. The reader talks only to
+/// this protocol, so the engine can be swapped without touching the UI. Current
+/// implementation: `AppleSpeechEngine` (AVSpeechSynthesizer + premium neural
+/// voices). A neural HD engine (Kokoro) was trialed and retired — it crashed on
+/// current Apple silicon.
 @MainActor
 protocol SpeechEngine: AnyObject {
     var isAvailable: Bool { get }
@@ -41,7 +42,9 @@ protocol SpeechEngine: AnyObject {
     func speak(text: String, tokens: [WordToken], from startTokenIndex: Int,
                rate: Double, gender: VoiceGender)
     func pause()
-    func resume()
     func stop()
     func setRate(_ rate: Double)
+    /// Release the shared audio session (and the Now Playing slot) when the user
+    /// stops reading and leaves — we shouldn't hold it indefinitely.
+    func deactivateAudioSession()
 }

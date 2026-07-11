@@ -11,13 +11,6 @@ enum SampleBookSeeder {
     @MainActor
     static func seedIfNeeded(importer: BookImporter, context: ModelContext) async {
         #if DEBUG
-        // DEBUG: force every existing book to use the HD voice so testers exercise
-        // the neural path without hunting for a per-book toggle. Remove before ship.
-        if let books = try? context.fetch(FetchDescriptor<Book>()) {
-            for book in books { book.progress?.usesHDVoice = true }
-            try? context.save()
-        }
-
         guard !UserDefaults.standard.bool(forKey: seededKey) else { return }
 
         // Only seed an empty library — never clobber real books the tester added.

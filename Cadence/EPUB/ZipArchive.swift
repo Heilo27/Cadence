@@ -33,7 +33,9 @@ struct ZipArchive {
         for _ in 0..<eocd.entryCount {
             guard offset + 46 <= data.count else { break }
             // Central directory file header signature 0x02014b50
-            guard data.readUInt32(at: offset) == 0x02014b50 else { break }
+            // Require the full 46-byte fixed header before reading any field.
+            guard data.hasBytes(at: offset, width: 46),
+                  data.readUInt32(at: offset) == 0x02014b50 else { break }
             let method = data.readUInt16(at: offset + 10)
             let compSize = Int(data.readUInt32(at: offset + 20))
             let uncompSize = Int(data.readUInt32(at: offset + 24))
@@ -42,7 +44,8 @@ struct ZipArchive {
             let commentLen = Int(data.readUInt16(at: offset + 32))
             let localOffset = Int(data.readUInt32(at: offset + 42))
             let nameStart = offset + 46
-            guard nameStart + nameLen <= data.count else { break }
+            guard nameLen >= 0, extraLen >= 0, commentLen >= 0,
+                  data.hasBytes(at: nameStart, width: nameLen) else { break }
             let nameData = data.subdata(in: nameStart..<(nameStart + nameLen))
             let path = String(data: nameData, encoding: .utf8) ?? ""
             parsed.append(Entry(
@@ -70,12 +73,13 @@ struct ZipArchive {
     private func extract(_ entry: Entry) -> Data? {
         // Local file header is 30 bytes + name + extra, then the data.
         let base = entry.localHeaderOffset
-        guard base + 30 <= data.count,
+        guard base >= 0, data.hasBytes(at: base, width: 30),
               data.readUInt32(at: base) == 0x04034b50 else { return nil }
         let nameLen = Int(data.readUInt16(at: base + 26))
         let extraLen = Int(data.readUInt16(at: base + 28))
         let dataStart = base + 30 + nameLen + extraLen
-        guard dataStart + entry.compressedSize <= data.count else { return nil }
+        guard entry.compressedSize >= 0,
+              data.hasBytes(at: dataStart, width: entry.compressedSize) else { return nil }
         let raw = data.subdata(in: dataStart..<(dataStart + entry.compressedSize))
 
         switch entry.compressionMethod {
@@ -121,9 +125,12 @@ struct ZipArchive {
         var i = data.count - minSize
         let lowerBound = max(0, data.count - minSize - 65_536)
         while i >= lowerBound {
-            if data[i] == sig[0], data[i+1] == sig[1], data[i+2] == sig[2], data[i+3] == sig[3] {
+            if data.byte(at: i) == sig[0], data.byte(at: i+1) == sig[1],
+               data.byte(at: i+2) == sig[2], data.byte(at: i+3) == sig[3] {
                 let count = Int(data.readUInt16(at: i + 10))
                 let cdOffset = Int(data.readUInt32(at: i + 16))
+                // Reject a central-directory offset that points outside the file.
+                guard cdOffset >= 0, cdOffset <= data.count else { i -= 1; continue }
                 return EOCD(entryCount: count, centralDirectoryOffset: cdOffset)
             }
             i -= 1
@@ -133,11 +140,22 @@ struct ZipArchive {
 }
 
 private extension Data {
+    /// Bounds- and slice-safe byte access. `Data` slices are NOT zero-based, so
+    /// index relative to `startIndex`; return 0 when the offset is out of range
+    /// rather than trapping — a malformed/truncated EPUB must never crash.
+    func byte(at offset: Int) -> UInt8 {
+        guard offset >= 0, offset < count else { return 0 }
+        return self[index(startIndex, offsetBy: offset)]
+    }
+    /// True only if all `width` bytes starting at `offset` are in range.
+    func hasBytes(at offset: Int, width: Int) -> Bool {
+        offset >= 0 && width >= 0 && offset + width <= count
+    }
     func readUInt16(at offset: Int) -> UInt16 {
-        UInt16(self[offset]) | (UInt16(self[offset + 1]) << 8)
+        UInt16(byte(at: offset)) | (UInt16(byte(at: offset + 1)) << 8)
     }
     func readUInt32(at offset: Int) -> UInt32 {
-        UInt32(self[offset]) | (UInt32(self[offset + 1]) << 8)
-        | (UInt32(self[offset + 2]) << 16) | (UInt32(self[offset + 3]) << 24)
+        UInt32(byte(at: offset)) | (UInt32(byte(at: offset + 1)) << 8)
+        | (UInt32(byte(at: offset + 2)) << 16) | (UInt32(byte(at: offset + 3)) << 24)
     }
 }

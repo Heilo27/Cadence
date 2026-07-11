@@ -99,10 +99,18 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
         Task { await self.fillBuffer(upTo: lookAhead, run: myRun, isFirstBatch: true) }
     }
 
+    /// True while a producer loop is running, so the per-finish top-up doesn't
+    /// spawn a second concurrent producer that races on `produceCursor` at the
+    /// `await` suspension points (which double-enqueues sentences).
+    private var isProducing = false
+
     /// Enrich and enqueue sentences until we're `depth` ahead of the current
     /// playback point (or the chapter ends). Called at start and each time an
     /// utterance finishes, so the buffer stays full.
     private func fillBuffer(upTo depth: Int, run: Int, isFirstBatch: Bool) async {
+        guard !isProducing else { return }
+        isProducing = true
+        defer { isProducing = false }
         while run == runID, produceCursor < sentences.count,
               (produceCursor - spokenCount) < depth {
             let index = produceCursor
@@ -135,7 +143,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
 
     private func enqueue(ssml: String, baseTokenIndex: Int, isLast: Bool) {
         let utterance: AVSpeechUtterance
-        if let u = try? AVSpeechUtterance(ssmlRepresentation: ssml) {
+        if let u = AVSpeechUtterance(ssmlRepresentation: ssml) {
             utterance = u
         } else {
             // Malformed SSML → fall back to the stripped plain text for this sentence.
@@ -154,7 +162,6 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     }
 
     func pause() { synth.pauseSpeaking(at: .immediate) }
-    func resume() { synth.continueSpeaking() }
     func stop() {
         runID += 1                       // invalidate any in-flight producer
         sentences = []
@@ -164,6 +171,10 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
     }
     func setRate(_ rate: Double) { baseRate = rate }
+
+    func deactivateAudioSession() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+    }
 
     /// Run `work` but give up (return nil) after `seconds`. Used to bound the
     /// first-sentence enrichment wait.

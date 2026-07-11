@@ -36,12 +36,15 @@ struct PlaybackBar: View {
             }
 
             HStack(spacing: 28) {
-                controlButton("backward.end.fill") { session.previousChapter() }
+                controlButton("backward.end.fill", label: "Previous chapter") {
+                    session.previousChapter()
+                }
 
                 Button { showSpeed = true } label: {
                     Text(speedLabel).font(.subheadline.weight(.semibold).monospacedDigit())
                         .frame(width: 46)
                 }
+                .accessibilityLabel("Reading speed, \(speedLabel)")
 
                 // Play / pause / preparing — the center control reflects phase.
                 Button { session.togglePlay() } label: {
@@ -72,17 +75,15 @@ struct PlaybackBar: View {
                         set: { session.setVoice($0) })) {
                         ForEach(VoiceGender.allCases) { Text($0.displayName).tag($0) }
                     }
-                    if session.hdVoiceAvailable {
-                        Toggle("HD Voice", isOn: Binding(
-                            get: { session.usesHDVoice },
-                            set: { session.setHDVoice($0) }))
-                    }
                 } label: {
                     Image(systemName: "waveform").font(.title3)
                         .frame(width: 40)
                 }
+                .accessibilityLabel("Voice: \(session.voiceGender.displayName)")
 
-                controlButton("forward.end.fill") { session.nextChapter() }
+                controlButton("forward.end.fill", label: "Next chapter") {
+                    session.nextChapter()
+                }
             }
             .foregroundStyle(.primary)
         }
@@ -120,7 +121,9 @@ struct PlaybackBar: View {
         r == r.rounded() ? "\(Int(r))×" : String(format: "%.2g×", r)
     }
 
-    private func controlButton(_ system: String, action: @escaping () -> Void) -> some View {
+    private func controlButton(_ system: String, label: String,
+                               action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: system).font(.title2) }
+            .accessibilityLabel(label)
     }
 }
