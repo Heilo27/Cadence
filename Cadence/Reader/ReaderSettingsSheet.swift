@@ -1,0 +1,142 @@
+import SwiftUI
+
+/// Full reading customization: theme, font family, size, weight, spacing,
+/// margins, auto-scroll. Everything a modern reader expects, live-previewed.
+struct ReaderSettingsSheet: View {
+    @Bindable var settings: ReaderSettings
+    let session: ReadingSession
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Theme") {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 12) {
+                            ForEach(ReaderTheme.allCases) { theme in
+                                ThemeSwatch(theme: theme, selected: settings.theme == theme)
+                                    .onTapGesture { settings.theme = theme }
+                            }
+                        }.padding(.vertical, 4)
+                    }
+                }
+
+                Section("Font") {
+                    Picker("Typeface", selection: $settings.fontName) {
+                        ForEach(CadenceTheme.readingFonts, id: \.self) { name in
+                            Text(name).font(.custom(name, size: 17)).tag(name)
+                        }
+                    }
+                    HStack {
+                        Image(systemName: "textformat.size.smaller")
+                        Slider(value: $settings.fontSize,
+                               in: CadenceTheme.minFontSize...CadenceTheme.maxFontSize, step: 1)
+                        Image(systemName: "textformat.size.larger")
+                    }
+                    Toggle("Bold text", isOn: $settings.isBold)
+                }
+
+                Section("Layout") {
+                    labeledSlider("Line spacing", value: $settings.lineSpacing, range: 0...24)
+                    labeledSlider("Margins", value: $settings.margin, range: 8...64)
+                }
+
+                Section("Audio") {
+                    Toggle("Keep spoken word centered", isOn: $settings.autoScroll)
+                    Picker("Voice", selection: Binding(
+                        get: { session.voiceGender }, set: { session.setVoice($0) })) {
+                        ForEach(VoiceGender.allCases) { Text($0.displayName).tag($0) }
+                    }
+
+                    // Show which voice quality is actually playing, and guide the
+                    // user to download Apple's neural voice if only a flat compact
+                    // one is installed — that download is the difference between
+                    // "robotic" and "Siri read-aloud".
+                    if let info = AppleSpeechEngine.voiceInfo(for: session.voiceGender) {
+                        HStack {
+                            Text("Voice quality").font(.subheadline)
+                            Spacer()
+                            Text(info.qualityLabel)
+                                .font(.subheadline)
+                                .foregroundStyle(info.canImprove ? .orange : .secondary)
+                        }
+                        if info.canImprove {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("You're on a basic voice. Download Apple's neural voice for a much more natural read — it's the voice Siri uses to read aloud.")
+                                    .font(.caption).foregroundStyle(.secondary)
+
+                                // iOS 27 renamed "Spoken Content" → "Read & Speak".
+                                // Apple gives apps no way to trigger the download, so
+                                // these steps are the path.
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Label("Open the **Settings** app", systemImage: "1.circle.fill")
+                                    Label("**Accessibility** → **Read & Speak**", systemImage: "2.circle.fill")
+                                    Label("**Voices** → **English**", systemImage: "3.circle.fill")
+                                    Label("Tap the **cloud ⬇** next to a voice like **Ava** or **Samantha**", systemImage: "4.circle.fill")
+                                }
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+
+                                Button {
+                                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                                        UIApplication.shared.open(url)
+                                    }
+                                } label: {
+                                    Label("Open Settings", systemImage: "gear")
+                                }
+                                .buttonStyle(.borderless)
+
+                                Text("After downloading, return here and press play — Cadence uses the best installed voice automatically.")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
+                    if session.naturalReadingAvailable {
+                        Toggle("Natural Reading", isOn: Binding(
+                            get: { session.naturalReadingEnabled },
+                            set: { session.naturalReadingEnabled = $0 }))
+                        Text("Adds natural pacing and inflection using on-device intelligence. Never changes the author’s words.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("Reading")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func labeledSlider(_ title: String, value: Binding<Double>,
+                               range: ClosedRange<Double>) -> some View {
+        VStack(alignment: .leading) {
+            Text(title).font(.subheadline)
+            Slider(value: value, in: range)
+        }
+    }
+}
+
+private struct ThemeSwatch: View {
+    let theme: ReaderTheme
+    let selected: Bool
+    var body: some View {
+        VStack(spacing: 6) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10).fill(theme.background)
+                Text("Aa").font(.system(.title3, design: .serif)).foregroundStyle(theme.ink)
+            }
+            .frame(width: 56, height: 72)
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(selected ? CadenceTheme.accent : Color.black.opacity(0.12),
+                            lineWidth: selected ? 3 : 1)
+            )
+            Text(theme.displayName).font(.caption2)
+                .foregroundStyle(selected ? CadenceTheme.accent : .secondary)
+        }
+    }
+}

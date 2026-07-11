@@ -1,0 +1,143 @@
+import Foundation
+import Compression
+
+/// A minimal, dependency-free ZIP reader sufficient for EPUB files.
+///
+/// EPUBs are ZIP archives whose entries are either stored (method 0) or
+/// deflated (method 8). We parse the End-of-Central-Directory record, walk the
+/// central directory, and inflate entries on demand. This avoids pulling in a
+/// third-party archiver for what is a well-specified, narrow format.
+struct ZipArchive {
+    struct Entry {
+        let path: String
+        let compressionMethod: UInt16
+        let compressedSize: Int
+        let uncompressedSize: Int
+        let localHeaderOffset: Int
+    }
+
+    private let data: Data
+    let entries: [Entry]
+    private let entryByPath: [String: Entry]
+
+    init?(url: URL) {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        self.init(data: data)
+    }
+
+    init?(data: Data) {
+        self.data = data
+        guard let eocd = ZipArchive.findEOCD(in: data) else { return nil }
+        var parsed: [Entry] = []
+        var offset = eocd.centralDirectoryOffset
+        for _ in 0..<eocd.entryCount {
+            guard offset + 46 <= data.count else { break }
+            // Central directory file header signature 0x02014b50
+            guard data.readUInt32(at: offset) == 0x02014b50 else { break }
+            let method = data.readUInt16(at: offset + 10)
+            let compSize = Int(data.readUInt32(at: offset + 20))
+            let uncompSize = Int(data.readUInt32(at: offset + 24))
+            let nameLen = Int(data.readUInt16(at: offset + 28))
+            let extraLen = Int(data.readUInt16(at: offset + 30))
+            let commentLen = Int(data.readUInt16(at: offset + 32))
+            let localOffset = Int(data.readUInt32(at: offset + 42))
+            let nameStart = offset + 46
+            guard nameStart + nameLen <= data.count else { break }
+            let nameData = data.subdata(in: nameStart..<(nameStart + nameLen))
+            let path = String(data: nameData, encoding: .utf8) ?? ""
+            parsed.append(Entry(
+                path: path,
+                compressionMethod: method,
+                compressedSize: compSize,
+                uncompressedSize: uncompSize,
+                localHeaderOffset: localOffset
+            ))
+            offset = nameStart + nameLen + extraLen + commentLen
+        }
+        self.entries = parsed
+        self.entryByPath = Dictionary(parsed.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    func data(for path: String) -> Data? {
+        guard let entry = entryByPath[path] else { return nil }
+        return extract(entry)
+    }
+
+    func firstEntry(withSuffix suffix: String) -> Entry? {
+        entries.first { $0.path.lowercased().hasSuffix(suffix.lowercased()) }
+    }
+
+    private func extract(_ entry: Entry) -> Data? {
+        // Local file header is 30 bytes + name + extra, then the data.
+        let base = entry.localHeaderOffset
+        guard base + 30 <= data.count,
+              data.readUInt32(at: base) == 0x04034b50 else { return nil }
+        let nameLen = Int(data.readUInt16(at: base + 26))
+        let extraLen = Int(data.readUInt16(at: base + 28))
+        let dataStart = base + 30 + nameLen + extraLen
+        guard dataStart + entry.compressedSize <= data.count else { return nil }
+        let raw = data.subdata(in: dataStart..<(dataStart + entry.compressedSize))
+
+        switch entry.compressionMethod {
+        case 0: // stored
+            return raw
+        case 8: // deflate
+            return ZipArchive.inflate(raw, expectedSize: entry.uncompressedSize)
+        default:
+            return nil
+        }
+    }
+
+    /// Raw DEFLATE inflation via the Compression framework.
+    private static func inflate(_ input: Data, expectedSize: Int) -> Data? {
+        guard !input.isEmpty else { return Data() }
+        let capacity = max(expectedSize, input.count * 4, 4096)
+        return input.withUnsafeBytes { (src: UnsafeRawBufferPointer) -> Data? in
+            guard let srcBase = src.bindMemory(to: UInt8.self).baseAddress else { return nil }
+            let dst = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
+            defer { dst.deallocate() }
+            let written = compression_decode_buffer(
+                dst, capacity,
+                srcBase, input.count,
+                nil, COMPRESSION_ZLIB
+            )
+            guard written > 0 else { return nil }
+            return Data(bytes: dst, count: written)
+        }
+    }
+
+    // MARK: EOCD
+
+    private struct EOCD {
+        let entryCount: Int
+        let centralDirectoryOffset: Int
+    }
+
+    private static func findEOCD(in data: Data) -> EOCD? {
+        // EOCD signature 0x06054b50, scan from the end (comment may follow).
+        let sig: [UInt8] = [0x50, 0x4b, 0x05, 0x06]
+        let minSize = 22
+        guard data.count >= minSize else { return nil }
+        var i = data.count - minSize
+        let lowerBound = max(0, data.count - minSize - 65_536)
+        while i >= lowerBound {
+            if data[i] == sig[0], data[i+1] == sig[1], data[i+2] == sig[2], data[i+3] == sig[3] {
+                let count = Int(data.readUInt16(at: i + 10))
+                let cdOffset = Int(data.readUInt32(at: i + 16))
+                return EOCD(entryCount: count, centralDirectoryOffset: cdOffset)
+            }
+            i -= 1
+        }
+        return nil
+    }
+}
+
+private extension Data {
+    func readUInt16(at offset: Int) -> UInt16 {
+        UInt16(self[offset]) | (UInt16(self[offset + 1]) << 8)
+    }
+    func readUInt32(at offset: Int) -> UInt32 {
+        UInt32(self[offset]) | (UInt32(self[offset + 1]) << 8)
+        | (UInt32(self[offset + 2]) << 16) | (UInt32(self[offset + 3]) << 24)
+    }
+}

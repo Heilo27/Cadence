@@ -1,0 +1,48 @@
+name: Cadence
+options:
+  bundleIdPrefix: com.heiloprojects
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "6.0"
+    DEVELOPMENT_TEAM: "752QKBCTJR"
+    CODE_SIGN_STYLE: Automatic
+    GENERATE_INFOPLIST_FILE: NO
+    TARGETED_DEVICE_FAMILY: "1,2"
+
+targets:
+  Cadence:
+    type: application
+    platform: iOS
+    sources:
+      - path: Cadence
+        excludes:
+          - "Resources/SampleBooks/**"
+      # DEBUG test content — bundled sample EPUBs seeded into the library on
+      # first launch (see SampleBookSeeder, #if DEBUG). Strip before release.
+      - path: Cadence/Resources/SampleBooks
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        INFOPLIST_FILE: Cadence/Resources/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: com.heiloprojects.cadence
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_PREVIEWS: YES
+
+  CadenceTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: CadenceTests
+    dependencies:
+      - target: Cadence
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.heiloprojects.cadenceTests
+        GENERATE_INFOPLIST_FILE: YES

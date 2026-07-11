@@ -1,0 +1,64 @@
+import SwiftUI
+
+/// App-level settings reached from the library (distinct from per-book reading
+/// settings). Home of the Appearance (light/dark) control and global defaults.
+struct LibrarySettingsView: View {
+    @Bindable var library: LibraryStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Appearance") {
+                    Picker("Theme", selection: $library.appearance) {
+                        ForEach(AppAppearance.allCases) { mode in
+                            Label(mode.label, systemImage: mode.symbol).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Text("Sets the app's light or dark look. While reading, the page uses your chosen reading theme.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                Section("Default Voice") {
+                    Picker("Voice", selection: Binding(
+                        get: { VoiceGender(rawValue: library.defaultVoiceGender) ?? .female },
+                        set: { library.defaultVoiceGender = $0.rawValue })) {
+                        ForEach(VoiceGender.allCases) { Text($0.displayName).tag($0) }
+                    }
+                    if let info = AppleSpeechEngine.voiceInfo(for:
+                        VoiceGender(rawValue: library.defaultVoiceGender) ?? .female) {
+                        HStack {
+                            Text("Quality")
+                            Spacer()
+                            Text(info.qualityLabel)
+                                .foregroundStyle(info.canImprove ? .orange : .secondary)
+                        }
+                        .font(.subheadline)
+                    }
+                }
+
+                Section {
+                    LabeledContent("Version", value: appVersion)
+                } header: {
+                    Text("About")
+                } footer: {
+                    Text("Cadence reads your books aloud with natural pacing, on-device.")
+                }
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private var appVersion: String {
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        return "\(v) (\(b))"
+    }
+}
