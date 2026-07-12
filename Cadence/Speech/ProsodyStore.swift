@@ -48,6 +48,11 @@ actor ProsodyStore {
         map[Self.key(sentence)]
     }
 
+    /// Whether this sentence is already enriched (background pass skips it).
+    func contains(_ sentence: String) -> Bool {
+        map[Self.key(sentence)] != nil
+    }
+
     /// Record a verified SSML enrichment for a sentence. Flushed to disk at most
     /// once per second so a fast producer doesn't thrash I/O.
     func store(ssml: String, for sentence: String) {

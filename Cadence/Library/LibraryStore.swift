@@ -34,6 +34,9 @@ final class LibraryStore {
     /// App-wide pronunciation corrections, shared across all books.
     let pronunciation = PronunciationLexicon()
 
+    /// Background whole-library prosody pre-pass.
+    let prosodyPass = ProsodyPassCoordinator()
+
     init() {
         let d = UserDefaults.standard
         appearance = AppAppearance(rawValue: d.string(forKey: "appearance") ?? "") ?? .system

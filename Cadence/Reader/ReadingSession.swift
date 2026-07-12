@@ -124,11 +124,13 @@ final class ReadingSession {
         let modelReady = enricher.isModelAvailable
         enricher.mode = modelReady ? .foundationModel : .passthrough
         naturalReadingEnabled = modelReady
-        // Give the enricher this book's on-disk prosody cache and hand it to the
-        // streaming engine.
-        enricher.store = ProsodyStore(bookID: book.id)
+        // Share the SAME prosody store the background pass uses for this book, so
+        // its writes are visible here and vice-versa.
+        enricher.store = library.prosodyPass.store(for: book.id)
         enricher.lexicon = library.pronunciation
         appleEngine.enricher = enricher
+        // Prioritize this book in the background pass and pause other books' baking.
+        library.prosodyPass.activeReadingBookID = book.id
         wireEngines()
         nowPlaying.attach(to: self)
     }
@@ -261,6 +263,10 @@ final class ReadingSession {
         saveProgress(throttled: false)
         nowPlaying.detach()
         flushProsody()
+        // Release priority so the background pass resumes other books.
+        if library.prosodyPass.activeReadingBookID == book.id {
+            library.prosodyPass.activeReadingBookID = nil
+        }
     }
 
     /// Persist any pending prosody enrichment to disk. Call on pause/stop/close

@@ -5,6 +5,7 @@ import SwiftData
 struct RootView: View {
     @Environment(\.modelContext) private var context
     @Environment(BookImporter.self) private var importer
+    @Environment(LibraryStore.self) private var library
     @Query(sort: \Book.lastOpenedAt, order: .reverse) private var books: [Book]
 
     @State private var openedBook: Book?
@@ -27,12 +28,21 @@ struct RootView: View {
             allowsMultipleSelection: true
         ) { result in
             if case .success(let urls) = result {
-                Task { await importer.importURLs(urls, context: context) }
+                Task {
+                    await importer.importURLs(urls, context: context)
+                    library.prosodyPass.enqueue(books)   // pre-bake newly added books
+                }
             }
         }
         .task {
             // DEBUG-only: load bundled sample books so the simulator has content.
             await SampleBookSeeder.seedIfNeeded(importer: importer, context: context)
+            // Kick off the background prosody pass over the whole library.
+            library.prosodyPass.setContext(context)
+            library.prosodyPass.enqueue(books)
+        }
+        .onChange(of: books) { _, newBooks in
+            library.prosodyPass.enqueue(newBooks)
         }
     }
 }

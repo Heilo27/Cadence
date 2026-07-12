@@ -119,27 +119,25 @@ struct SpeechDiagnosticsTests {
     }
 }
 
-/// Prosody enrichment progress reporting — drives the determinate bar.
+/// Per-sentence enrichment path (the streaming design).
 @MainActor
-struct ProsodyProgressTests {
+struct ProsodyEnrichmentTests {
 
-    @Test func passthroughReportsCompleteImmediately() async {
+    @Test func passthroughSpeaksPlainWrapped() async {
         let enricher = ProsodyEnricher()
         enricher.mode = .passthrough
-        var reported: [Double] = []
-        let result = await enricher.enrich("Some plain text.") { reported.append($0) }
-        #expect(result.text == "Some plain text.")
+        let result = await enricher.enrichSentence("Some plain text.")
         #expect(!result.wasEnriched)
-        #expect(reported == [1.0], "passthrough should report 1.0 once, got \(reported)")
+        #expect(result.text.hasPrefix("<speak>"))
+        #expect(result.text.contains("Some plain text."))
     }
 
-    @Test func cacheHitReportsCompleteImmediately() async {
+    @Test func nonBlockingReturnsPlainWhenNotCached() {
         let enricher = ProsodyEnricher()
-        enricher.mode = .passthrough
-        _ = await enricher.enrich("Cached paragraph.")   // populate cache
-        var reported: [Double] = []
-        _ = await enricher.enrich("Cached paragraph.") { reported.append($0) }
-        #expect(reported == [1.0], "cache hit should report 1.0 immediately")
+        enricher.mode = .passthrough   // no background warming in passthrough
+        let result = enricher.enrichSentenceNonBlocking("Fresh sentence.")
+        #expect(!result.wasEnriched)
+        #expect(result.text.contains("Fresh sentence."))
     }
 
     @Test func segmentSplitsParagraphs() {

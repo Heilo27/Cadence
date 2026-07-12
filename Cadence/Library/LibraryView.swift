@@ -70,12 +70,35 @@ struct LibraryView: View {
 
 private struct BookCoverCell: View {
     let book: Book
+    @Environment(LibraryStore.self) private var library
+
+    /// Background prosody-bake progress for this book, if it's still preparing.
+    private var prepProgress: Double? {
+        guard library.prosodyPass.isAvailable else { return nil }
+        let p = library.prosodyPass.progress[book.id] ?? 0
+        return (p < 1.0) ? p : nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             CoverImage(book: book)
                 .aspectRatio(2/3, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .shadow(color: .black.opacity(0.18), radius: 6, x: 0, y: 3)
+                .overlay(alignment: .top) {
+                    // "Preparing narration…" while the background pass bakes prosody.
+                    if let prep = prepProgress {
+                        HStack(spacing: 4) {
+                            ProgressView().controlSize(.mini).tint(.white)
+                            Text("Narration \(Int(prep * 100))%")
+                                .font(.caption2.weight(.medium))
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(.black.opacity(0.55), in: Capsule())
+                        .foregroundStyle(.white)
+                        .padding(6)
+                    }
+                }
                 .overlay(alignment: .bottom) {
                     if let f = book.progress?.fractionComplete, f > 0.001 {
                         ProgressView(value: f)
