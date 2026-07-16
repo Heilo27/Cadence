@@ -6,7 +6,7 @@ import SwiftData
 /// (which has no Files/Mail to share from). Runs once; wrapped in `#if DEBUG`
 /// so nothing here — code or sample files — ships in a release build.
 enum SampleBookSeeder {
-    private static let seededKey = "sampleBooksSeeded_v1"
+    private static let seededKey = "sampleBooksSeeded_v2"
 
     @MainActor
     static func seedIfNeeded(importer: BookImporter, context: ModelContext) async {
