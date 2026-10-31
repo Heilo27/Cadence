@@ -274,4 +274,45 @@ struct ProsodyPassDefectTests {
         _ = await (a, b)
         #expect(model.prompts.count == 4)
     }
+
+    // MARK: Defect 4 - re-verification additions (Worf, 2026-10-31)
+
+    /// A bake that was in the model when the book was deleted still reports its sentence to the
+    /// discarded store. The write must not bring the cache file back. (The throttle hides this
+    /// in the mid-bake test above when the store flushed less than a second earlier; a store
+    /// that has never flushed writes at once, so it exposes the guard.)
+    /// Red if: `ProsodyStore.store(ssml:)` or `flush()` stops honouring `discarded`.
+    @Test func lateWriteToADiscardedStoreDoesNotRecreateTheCacheFile() async {
+        let id = UUID()
+        let cache = URL.prosodyDirectory
+            .appendingPathComponent("\(id.uuidString)-v\(ProsodyStore.promptVersion).json")
+        let store = ProsodyStore(bookID: id)
+        await store.discard()
+        await store.store(ssml: Self.good, for: "A late sentence.")
+        await store.flush()
+
+        #expect(!FileManager.default.fileExists(atPath: cache.path))
+        let reopened = ProsodyStore(bookID: id)                  // a fresh instance reads the disk
+        #expect(await reopened.contains("A late sentence.") == false)
+    }
+
+    /// Deleting a book whose store was never opened this launch removes the current cache file
+    /// and every superseded prompt version, and only that book's.
+    /// Red if: `ProsodyStore.removeCache` removes nothing, or skips a version.
+    @Test func removingABookWithNoOpenStoreDeletesEveryCacheVersionAndSparesOthers() async {
+        let rig = Rig(books: ["a": 1])
+        let gone = UUID(), kept = UUID()
+        let dir = URL.prosodyDirectory
+        var goneFiles = [dir.appendingPathComponent("\(gone.uuidString).json")]
+        goneFiles += (1...ProsodyStore.promptVersion).map { dir.appendingPathComponent("\(gone.uuidString)-v\($0).json") }
+        let keptFile = dir.appendingPathComponent("\(kept.uuidString)-v\(ProsodyStore.promptVersion).json")
+        for f in goneFiles + [keptFile] { try? Data("{}".utf8).write(to: f) }
+        defer { try? FileManager.default.removeItem(at: keptFile) }
+        #expect(goneFiles.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+
+        await rig.pass.remove(gone)
+
+        #expect(goneFiles.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        #expect(FileManager.default.fileExists(atPath: keptFile.path))
+    }
 }
