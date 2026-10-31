@@ -112,6 +112,8 @@ struct ReaderSettingsSheet: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
+
+                hdVoiceSection
             }
             .onChange(of: settings.dialogueVoiceEnabled) { session.dialogueVoiceSettingChanged() }
             .onChange(of: settings.dialogueVoiceID) { session.dialogueVoiceSettingChanged() }
@@ -122,6 +124,69 @@ struct ReaderSettingsSheet: View {
                     Button("Done") { dismiss() }
                 }
             }
+        }
+    }
+
+    // MARK: HD Voice (experimental, opt-in)
+
+    @ViewBuilder
+    private var hdVoiceSection: some View {
+        let store = session.hdStore
+        Section {
+            Toggle("HD Voice", isOn: Binding(
+                get: { session.hdVoiceEnabled },
+                set: { session.setHDVoiceEnabled($0) }))
+
+            if let notice = session.hdNotice {
+                Label(notice, systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+
+            if session.hdVoiceEnabled {
+                switch store.state {
+                case .installed:
+                    Label("HD voice installed", systemImage: "checkmark.circle")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                case .downloading(let fraction):
+                    VStack(alignment: .leading, spacing: 6) {
+                        ProgressView(value: fraction)
+                        HStack {
+                            Text("Downloading… \(Int((fraction * 100).rounded()))%")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Cancel") { store.cancelDownload() }
+                                .buttonStyle(.borderless).font(.caption)
+                        }
+                    }
+                case .failed(let message):
+                    Text("Download failed: \(message)")
+                        .font(.caption).foregroundStyle(.orange)
+                    Button("Try again") { store.startDownload() }
+                case .notInstalled:
+                    Button {
+                        store.startDownload()
+                    } label: {
+                        Label("Download HD voice (~400 MB)", systemImage: "arrow.down.circle")
+                    }
+                    Text("Until the download finishes, Cadence keeps using the standard voice.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
+            if store.isInstalled || store.isDownloading {
+                Button(role: .destructive) {
+                    session.deleteHDVoice()
+                } label: {
+                    Label("Delete downloaded voice", systemImage: "trash")
+                }
+            }
+
+            Text("Experimental. A more natural on-device voice that takes about 400 MB and more battery, and may need a moment to start. If it ever has a problem, Cadence switches back to the standard voice automatically.")
+                .font(.caption).foregroundStyle(.secondary)
+            Text("Voice model: Kyutai Pocket TTS (CC-BY-4.0, huggingface.co/kyutai/pocket-tts). Runtime: FluidAudio (Apache-2.0). Voices: public-domain LibriVox recordings (CC0).")
+                .font(.caption2).foregroundStyle(.secondary)
+        } header: {
+            Text("HD Voice (experimental)")
         }
     }
 

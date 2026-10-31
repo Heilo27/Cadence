@@ -16,6 +16,8 @@ struct CadenceApp: App {
     @State private var importer = BookImporter()
 
     init() {
+        // HD Voice crash sentinel: if the last run died inside a native HD call, switch HD off.
+        HDVoiceSettings().recoverFromCrashIfNeeded()
         do {
             let schema = Schema([Book.self, ReadingProgress.self, Bookmark.self])
             let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)

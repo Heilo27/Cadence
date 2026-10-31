@@ -1,0 +1,387 @@
+import Testing
+import Foundation
+@testable import Cadence
+
+// Engine-level tests: the real PocketSpeechEngine, with the synthesizer, recognizer and
+// audio output replaced by stubs. Every failure must surface once, asynchronously, with a
+// "HD Voice" reason, and leave the engine idle.
+
+// MARK: - Stubs
+
+private enum Behavior {
+    case good
+    case throwing
+    case nan
+    case silent
+    case empty
+    case hang
+}
+
+private final class StubSynth: PocketSynthesizing, @unchecked Sendable {
+    let sampleRate = 24_000.0
+    private let lock = NSLock()
+    private var _voices: [String] = []
+    private var _texts: [String] = []
+    var behavior: Behavior
+    var prepareBehavior: Behavior = .good
+
+    init(_ behavior: Behavior = .good) { self.behavior = behavior }
+
+    var voices: [String] { lock.lock(); defer { lock.unlock() }; return _voices }
+    var texts: [String] { lock.lock(); defer { lock.unlock() }; return _texts }
+
+    struct Boom: Error, CustomStringConvertible { var description: String { "boom" } }
+
+    private func record(text: String, voice: String) {
+        lock.lock(); defer { lock.unlock() }
+        _voices.append(voice); _texts.append(text)
+    }
+
+    func prepare() async throws {
+        switch prepareBehavior {
+        case .throwing: throw Boom()
+        case .hang: try await Task.sleep(for: .seconds(60))
+        default: break
+        }
+    }
+
+    func synthesize(text: String, voice: String) async throws -> [Float] {
+        record(text: text, voice: voice)
+        let words = max(1, text.split(whereSeparator: \.isWhitespace).count)
+        let n = Int(0.3 * Double(words) * sampleRate)
+        switch behavior {
+        case .good:
+            return (0..<n).map { i in i == 0 ? 0.5 : Float(sin(Double(i) * 0.05)) * 0.5 }
+        case .throwing: throw Boom()
+        case .nan:
+            var a = [Float](repeating: 0.5, count: n); a[n / 2] = .nan; return a
+        case .silent: return [Float](repeating: 0, count: n)
+        case .empty: return []
+        case .hang:
+            try await Task.sleep(for: .seconds(60))
+            return []
+        }
+    }
+
+    func shutdown() async {}
+}
+
+private struct StubAligner: WordAligning {
+    enum Mode { case nilResult, fewer, more, hang }
+    let mode: Mode
+    func recognize(samples: [Float], sampleRate: Double) async -> [RecognizedWord]? {
+        switch mode {
+        case .nilResult: return nil
+        case .fewer: return [RecognizedWord(text: "zzz", start: 0.1, end: 0.2)]
+        case .more: return (0..<40).map { RecognizedWord(text: "extra\($0)", start: Double($0) * 0.01, end: Double($0) * 0.01 + 0.005) }
+        case .hang:
+            try? await Task.sleep(for: .seconds(60))
+            return nil
+        }
+    }
+}
+
+@MainActor
+private final class StubOutput: HDAudioOutput {
+    var onError: ((String) -> Void)?
+    var autoAdvance = true
+    var step = 1_200
+    private var enqueued = 0
+    private var played = 0
+    private(set) var stopCount = 0
+    private(set) var pauseCount = 0
+    private(set) var resumeCount = 0
+    private(set) var preparedRates: [Double] = []
+    private(set) var playbackRates: [Double] = []
+    var prepareError: Error?
+
+    var playedFrames: Int {
+        if autoAdvance { played = min(played + step, enqueued) }
+        return played
+    }
+    func prepare(sampleRate: Double) throws {
+        if let prepareError { throw prepareError }
+        preparedRates.append(sampleRate)
+    }
+    func enqueue(_ samples: [Float]) { enqueued += samples.count }
+    func setPlaybackRate(_ rate: Double) { playbackRates.append(rate) }
+    func pause() { pauseCount += 1 }
+    func resume() { resumeCount += 1 }
+    func stop() { stopCount += 1; enqueued = 0; played = 0 }
+    func deactivateAudioSession() {}
+    var queuedFrames: Int { enqueued }
+}
+
+@MainActor
+private final class Recorder {
+    var words: [SpokenWord] = []
+    var failures: [String] = []
+    var finished = 0
+    var began = 0
+}
+
+private func fastConfig() -> PocketSpeechEngine.Configuration {
+    var c = PocketSpeechEngine.Configuration()
+    c.prepareTimeout = 0.3
+    c.synthTimeout = 0.3
+    c.alignTimeout = 0.15
+    c.tick = .milliseconds(5)
+    c.backPressurePoll = .milliseconds(10)
+    c.stallLimit = 0.3
+    return c
+}
+
+@MainActor
+private func makeEngine(_ synth: StubSynth, aligner: WordAligning? = nil, output: StubOutput,
+                        config: PocketSpeechEngine.Configuration = fastConfig()) -> (PocketSpeechEngine, Recorder) {
+    let engine = PocketSpeechEngine(synthesizer: synth, aligner: aligner, output: output, configuration: config)
+    let rec = Recorder()
+    engine.onWord = { rec.words.append($0) }
+    engine.onFailure = { rec.failures.append($0) }
+    engine.onFinishChapter = { rec.finished += 1 }
+    engine.onDidBeginAudio = { rec.began += 1 }
+    return (engine, rec)
+}
+
+@MainActor
+private func waitUntil(timeout: TimeInterval = 5, _ cond: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(timeout)
+    while ContinuousClock.now < deadline {
+        if cond() { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return cond()
+}
+
+private let chapter = "One two three. Four five six."
+
+// MARK: - Tests
+
+@Suite(.serialized) @MainActor
+struct PocketSpeechEngineTests {
+
+    @Test func happyPathReportsEveryWordInOrderThenFinishes() async {
+        // given a working stack, when speaking a two-sentence chapter from token 0
+        let synth = StubSynth(), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out)
+        let tokens = Tokenizer.tokenize(chapter)
+        engine.speak(text: chapter, tokens: tokens, from: 0, rate: 1.0, gender: .female)
+        #expect(await waitUntil { rec.finished == 1 })
+        // then: all 6 words reported in order, no failures, characterRange of word 0 is "One", engine idle
+        #expect(rec.words.map(\.tokenIndex) == [0, 1, 2, 3, 4, 5])
+        #expect(rec.words.first?.characterRange == 0..<3)
+        #expect(rec.words.last?.characterRange == 25..<28)   // "six"
+        #expect(rec.failures.isEmpty)
+        #expect(rec.began == 1)
+        #expect(engine.isSpeaking == false)
+        #expect(out.preparedRates == [24_000])
+    }
+
+    @Test func startingMidChapterNeverReportsEarlierWords() async {
+        let synth = StubSynth(), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out)
+        let tokens = Tokenizer.tokenize(chapter)
+        engine.speak(text: chapter, tokens: tokens, from: 3, rate: 1.0, gender: .female)
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(rec.words.map(\.tokenIndex) == [3, 4, 5])
+        #expect(synth.texts == ["Four five six."])   // earlier sentence never synthesized
+    }
+
+    @Test func emptyChapterFinishesImmediatelyWithoutTouchingTheSynthesizer() {
+        let synth = StubSynth(), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.speak(text: "", tokens: [], from: 0, rate: 1.0, gender: .female)
+        #expect(rec.finished == 1)
+        #expect(rec.failures.isEmpty)
+        #expect(synth.texts.isEmpty)
+        #expect(engine.isSpeaking == false)
+    }
+
+    @Test func startIndexPastEndFinishesWithoutFailure() {
+        let synth = StubSynth(), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out)
+        let tokens = Tokenizer.tokenize(chapter)
+        engine.speak(text: chapter, tokens: tokens, from: tokens.count, rate: 1.0, gender: .female)
+        #expect(rec.finished == 1)
+        #expect(rec.failures.isEmpty)
+        #expect(synth.texts.isEmpty)
+    }
+
+    @Test func genderSelectsOnlyTheAllowlistedVoices() async {
+        for (gender, expected) in [(VoiceGender.female, "caro_davy"), (.male, "peter_yearsley")] {
+            let synth = StubSynth(), out = StubOutput()
+            let (engine, rec) = makeEngine(synth, output: out)
+            engine.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1.0, gender: gender)
+            #expect(await waitUntil { rec.finished == 1 })
+            #expect(synth.voices.count == 2)
+            #expect(Set(synth.voices) == [expected])
+        }
+    }
+
+    @Test func rateIsAppliedToTheOutputAtStartAndOnChange() async {
+        let synth = StubSynth(), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1.5, gender: .female)
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(out.playbackRates.first == 1.5)
+        engine.setRate(0.75)
+        #expect(out.playbackRates.last == 0.75)
+    }
+
+    @Test func pauseAndResumeReachTheOutput() {
+        let synth = StubSynth(.hang), out = StubOutput()
+        let (engine, _) = makeEngine(synth, output: out)
+        engine.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1, gender: .female)
+        engine.pause()
+        engine.resume()
+        #expect(out.pauseCount == 1)
+        #expect(out.resumeCount == 1)
+        engine.stop()
+    }
+
+    // MARK: failure contract
+
+    private func assertSingleAsyncFailure(_ behavior: Behavior, reasonContains: String,
+                                          sourceLocation: SourceLocation = #_sourceLocation) async {
+        let synth = StubSynth(behavior), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1, gender: .female)
+        // never synchronous inside speak()
+        #expect(rec.failures.isEmpty, sourceLocation: sourceLocation)
+        #expect(await waitUntil { !rec.failures.isEmpty }, sourceLocation: sourceLocation)
+        try? await Task.sleep(for: .milliseconds(150))   // a second report would land here
+        #expect(rec.failures.count == 1, sourceLocation: sourceLocation)
+        #expect(rec.failures.first?.hasPrefix("HD Voice: ") == true, sourceLocation: sourceLocation)
+        #expect(rec.failures.first?.contains(reasonContains) == true,
+                "got \(rec.failures)", sourceLocation: sourceLocation)
+        #expect(rec.finished == 0, sourceLocation: sourceLocation)         // must not claim the chapter ended
+        #expect(engine.isSpeaking == false, sourceLocation: sourceLocation)
+        #expect(out.stopCount >= 1, sourceLocation: sourceLocation)        // output torn down
+    }
+
+    @Test func synthesizerErrorFailsOnceWithItsReason() async { await assertSingleAsyncFailure(.throwing, reasonContains: "boom") }
+    @Test func nanAudioFailsBeforeReachingThePlayer() async { await assertSingleAsyncFailure(.nan, reasonContains: "NaN") }
+    @Test func silentAudioFails() async { await assertSingleAsyncFailure(.silent, reasonContains: "silence") }
+    @Test func emptyAudioFails() async { await assertSingleAsyncFailure(.empty, reasonContains: "no audio") }
+    @Test func hungSynthesizerFailsByTimeout() async { await assertSingleAsyncFailure(.hang, reasonContains: "timed out") }
+
+    @Test func badAudioIsNeverEnqueued() async {
+        let synth = StubSynth(.nan), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1, gender: .female)
+        #expect(await waitUntil { !rec.failures.isEmpty })
+        #expect(rec.began == 0)
+        #expect(rec.words.isEmpty)
+    }
+
+    @Test func prepareFailureAndPrepareHangBothFail() async {
+        for mode in [Behavior.throwing, .hang] {
+            let synth = StubSynth(); synth.prepareBehavior = mode
+            let out = StubOutput()
+            let (engine, rec) = makeEngine(synth, output: out)
+            engine.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1, gender: .female)
+            #expect(await waitUntil { !rec.failures.isEmpty })
+            #expect(rec.failures.count == 1)
+            #expect(synth.texts.isEmpty)   // never synthesized after a failed load
+        }
+    }
+
+    @Test func outputPrepareFailureFails() async {
+        struct NoRoute: Error, CustomStringConvertible { var description: String { "no route" } }
+        let synth = StubSynth(), out = StubOutput()
+        out.prepareError = NoRoute()
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1, gender: .female)
+        #expect(await waitUntil { !rec.failures.isEmpty })
+        #expect(rec.failures == ["HD Voice: no route"])
+        #expect(synth.texts.isEmpty)
+    }
+
+    @Test func outputErrorMidPlaybackFailsExactlyOnce() async {
+        let synth = StubSynth(.hang), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out, config: {
+            var c = fastConfig(); c.synthTimeout = 30; return c }())
+        engine.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1, gender: .female)
+        out.onError?("route lost")
+        out.onError?("route lost again")
+        #expect(await waitUntil { !rec.failures.isEmpty })
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(rec.failures == ["route lost"])
+        #expect(engine.isSpeaking == false)
+    }
+
+    @Test func outputErrorAfterStopIsIgnored() async {
+        let synth = StubSynth(.hang), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1, gender: .female)
+        engine.stop()
+        out.onError?("late")
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(rec.failures.isEmpty)
+    }
+
+    @Test func stalledPlaybackFailsAsStalled() async {
+        let synth = StubSynth(), out = StubOutput()
+        out.autoAdvance = false     // audio queued, played counter never moves
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1, gender: .female)
+        #expect(await waitUntil { !rec.failures.isEmpty })
+        #expect(rec.failures == ["HD Voice: playback stalled."])
+        #expect(rec.finished == 0)
+    }
+
+    @Test func stoppingBeforeFailureSuppressesIt() async {
+        let synth = StubSynth(.throwing), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1, gender: .female)
+        engine.stop()
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(rec.failures.isEmpty)
+        #expect(rec.finished == 0)
+    }
+
+    @Test func engineIsReusableAfterAFailure() async {
+        let synth = StubSynth(.throwing), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out)
+        let tokens = Tokenizer.tokenize(chapter)
+        engine.speak(text: chapter, tokens: tokens, from: 0, rate: 1, gender: .female)
+        #expect(await waitUntil { rec.failures.count == 1 })
+        synth.behavior = .good
+        engine.speak(text: chapter, tokens: tokens, from: 0, rate: 1, gender: .female)
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(rec.failures.count == 1)
+        #expect(rec.words.map(\.tokenIndex) == [0, 1, 2, 3, 4, 5])
+    }
+
+    // MARK: alignment fallbacks keep every word highlighted
+
+    @Test func unusableAlignerResultsFallBackToProportionalTiming() async {
+        for mode in [StubAligner.Mode.nilResult, .fewer, .more, .hang] {
+            let synth = StubSynth(), out = StubOutput()
+            let (engine, rec) = makeEngine(synth, aligner: StubAligner(mode: mode), output: out)
+            engine.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1, gender: .female)
+            #expect(await waitUntil { rec.finished == 1 }, "aligner mode \(mode)")
+            #expect(rec.words.map(\.tokenIndex) == [0, 1, 2, 3, 4, 5], "aligner mode \(mode)")
+            #expect(rec.failures.isEmpty, "aligner mode \(mode)")
+        }
+    }
+
+    @Test func longSentenceIsSynthesizedInBoundedChunksWithAllWordsHighlighted() async {
+        let long = (0..<120).map { "w\($0 % 7)" }.joined(separator: " ") + "."
+        let synth = StubSynth(), out = StubOutput()
+        out.step = 20_000
+        var cfg = fastConfig(); cfg.synthTimeout = 5; cfg.stallLimit = 5
+        let (engine, rec) = makeEngine(synth, output: out, config: cfg)
+        let tokens = Tokenizer.tokenize(long)
+        engine.speak(text: long, tokens: tokens, from: 0, rate: 1, gender: .female)
+        #expect(await waitUntil(timeout: 10) { rec.finished == 1 })
+        #expect(synth.texts.count > 1)
+        for t in synth.texts { #expect(PocketTextChunker.estimatedTokens(t) <= PocketTextChunker.targetTokens) }
+        #expect(synth.texts.joined(separator: " ").split(separator: " ").count == 120)
+        #expect(rec.failures.isEmpty)
+        // indices never go backwards
+        let idx = rec.words.map(\.tokenIndex)
+        #expect(idx == idx.sorted())
+        #expect(idx.last == 119)
+    }
+}

@@ -15,6 +15,14 @@ settings:
     GENERATE_INFOPLIST_FILE: NO
     TARGETED_DEVICE_FAMILY: "1,2"
 
+# HD Voice (experimental, opt-in): Kyutai Pocket TTS runs through FluidAudio's
+# Core ML pipeline. Pinned EXACTLY: the package is also what shipped the retired
+# Kokoro engine, so a bump is a deliberate, re-verified change.
+packages:
+  FluidAudio:
+    url: https://github.com/FluidInference/FluidAudio.git
+    exactVersion: 0.18.0
+
 targets:
   Cadence:
     type: application
@@ -28,6 +36,9 @@ targets:
       - path: Cadence/Resources/SampleBooks
         type: folder
         buildPhase: resources
+    dependencies:
+      - package: FluidAudio
+        product: FluidAudio
     settings:
       base:
         INFOPLIST_FILE: Cadence/Resources/Info.plist

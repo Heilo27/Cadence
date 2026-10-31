@@ -1,0 +1,144 @@
+import Testing
+import Foundation
+import FluidAudio
+import SwiftData
+@testable import Cadence
+
+/// Session-level HD routing. HDVoiceSettings and the model root inside ReadingSession are not
+/// injectable, so these tests save/restore the host app's UserDefaults keys and fake an
+/// installed model layout under the real HDVoice root (refusing to run if real models exist).
+/// Engine observed through playbackPhase: Apple -> .synthesizing, HD -> .preparingVoice.
+@Suite(.serialized) @MainActor
+struct HDReadingSessionTests {
+
+    nonisolated static let keys = [HDVoiceSettings.enabledKey, HDVoiceSettings.attemptDepthKey,
+                               HDVoiceSettings.autoDisabledReasonKey, HDVoiceSettings.lastFailureKey]
+
+    @MainActor private final class Env {
+        let container: ModelContainer
+        let session: ReadingSession
+        let epub: URL
+        let fakeModelsRoot: URL?
+        let saved: [String: Any?]
+        let settings = HDVoiceSettings()   // .standard, same store the session reads
+
+        init(installModels: Bool, enabled: Bool?) throws {
+            saved = Dictionary(uniqueKeysWithValues: HDReadingSessionTests.keys.map { ($0, UserDefaults.standard.object(forKey: $0)) })
+            for k in HDReadingSessionTests.keys { UserDefaults.standard.removeObject(forKey: k) }
+            if let enabled { UserDefaults.standard.set(enabled, forKey: HDVoiceSettings.enabledKey) }
+
+            var created: URL?
+            if installModels {
+                let root = HDVoiceModelStore.defaultRoot
+                try #require(!FileManager.default.fileExists(atPath: root.path), "real HD models present; refusing to touch them")
+                let lang = HDVoiceModelStore.languageRoot(in: root)
+                for m in HDVoiceModelStore.requiredModels {
+                    try FileManager.default.createDirectory(at: lang.appendingPathComponent(m), withIntermediateDirectories: true)
+                }
+                let bin = lang.appendingPathComponent(ModelNames.PocketTTS.constantsBinDir)
+                try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+                for v in HDVoiceSettings.allowedVoices { try Data([1]).write(to: bin.appendingPathComponent("\(v).safetensors")) }
+                created = root
+            }
+            fakeModelsRoot = created
+
+            let samples = try #require(Bundle.main.url(forResource: "SampleBooks", withExtension: nil))
+            let candidates = try FileManager.default.contentsOfDirectory(at: samples, includingPropertiesForKeys: [.fileSizeKey])
+                .filter { $0.pathExtension.lowercased() == "epub" }
+                .sorted { ((try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) < ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+            let source = try #require(candidates.first, "no bundled sample EPUB")
+            try FileManager.default.createDirectory(at: URL.booksDirectory, withIntermediateDirectories: true)
+            let name = "hdtest-\(UUID().uuidString).epub"
+            epub = URL.booksDirectory.appendingPathComponent(name)
+            try FileManager.default.copyItem(at: source, to: epub)
+
+            container = try ModelContainer(for: Schema([Book.self, ReadingProgress.self, Bookmark.self]),
+                                           configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+            let context = ModelContext(container)
+            let book = Book(title: "HD Test", author: "QA", storedFilename: name)
+            context.insert(book)
+            session = ReadingSession(book: book, context: context, library: LibraryStore())
+        }
+
+        func loadAndPickBigChapter() async throws {
+            await session.load()
+            let chapters = try #require(session.documentChapters)
+            let idx = try #require(chapters.firstIndex { $0.words.count >= 40 }, "no chapter with 40+ words")
+            session.goToChapter(idx)
+            session.highlightedTokenIndex = 7
+        }
+
+        func tearDown() async {
+            session.stopAudio()
+            // let any abandoned native attempt unwind before restoring the host's state
+            let deadline = ContinuousClock.now + .seconds(5)
+            while settings.attemptDepth > 0, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(20)) }
+            try? FileManager.default.removeItem(at: epub)
+            if let fakeModelsRoot { try? FileManager.default.removeItem(at: fakeModelsRoot) }
+            for (k, v) in saved { if let v { UserDefaults.standard.set(v, forKey: k) } else { UserDefaults.standard.removeObject(forKey: k) } }
+        }
+    }
+
+    // Req 1: OC-HD-DEFAULT-OFF. Red if shouldUseHD stops checking hdSettings.isEnabled.
+    @Test func settingOffNeverLeavesTheAppleEngineEvenWithModelsInstalled() async throws {
+        let env = try Env(installModels: true, enabled: nil)      // fresh defaults, models present
+        try await env.loadAndPickBigChapter()
+        #expect(env.session.hdVoiceEnabled == false)
+        env.session.play()
+        #expect(env.session.playbackPhase == .synthesizing)       // Apple, not .preparingVoice
+        #expect(env.session.isPlaying)
+        env.session.pause()
+        env.session.play()
+        #expect(env.session.playbackPhase == .synthesizing)
+        await env.tearDown()
+    }
+
+    // Red if shouldUseHD stops checking hdStore.isInstalled (would try to speak with no models).
+    @Test func enabledButNotInstalledStaysOnApple() async throws {
+        let env = try Env(installModels: false, enabled: true)
+        try await env.loadAndPickBigChapter()
+        env.session.play()
+        #expect(env.session.playbackPhase == .synthesizing)
+        await env.tearDown()
+    }
+
+    // Req 5: failure -> Apple from same word, reason recorded, no HD retry until toggled off/on.
+    // Red if handleHDFailure drops hdFellBack = true, lastFailure, or the Apple switch.
+    @Test func hdFailureFallsBackToAppleRecordsReasonAndDoesNotRetryUntilToggled() async throws {
+        let env = try Env(installModels: true, enabled: true)
+        try await env.loadAndPickBigChapter()
+        env.session.play()
+        #expect(env.session.playbackPhase == .preparingVoice)     // HD was chosen (fake models fail to load)
+
+        // when HD cannot load the (fake) models it must fail, never hang or go silent
+        let deadline = ContinuousClock.now + .seconds(60)
+        while env.session.hdNotice == nil, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+        let notice = try #require(env.session.hdNotice, "HD never reported a failure")
+        #expect(notice.hasPrefix("HD Voice"))
+        #expect(UserDefaults.standard.string(forKey: HDVoiceSettings.lastFailureKey) == notice)
+        #expect(env.session.playbackPhase == .synthesizing)       // continued on Apple, not idle/silent
+        #expect(env.session.isPlaying)
+        #expect(env.session.highlightedTokenIndex >= 7)           // never rewound
+        #expect(env.settings.attemptDepth == 0)                   // sentinel balanced after the failed native call
+        #expect(env.settings.isEnabled)                           // a runtime failure does not flip the user's switch
+
+        // a persisted notice is what a new session shows
+        let reopened = ReadingSession(book: env.session.book, context: ModelContext(env.container), library: LibraryStore())
+        #expect(reopened.hdNotice == notice)
+
+        // no HD retry in the same session
+        env.session.stopAudio()
+        env.session.play()
+        #expect(env.session.playbackPhase == .synthesizing)
+        env.session.stopAudio()
+
+        // toggle off then on re-arms HD
+        env.session.setHDVoiceEnabled(false)
+        #expect(env.session.hdVoiceEnabled == false)
+        env.session.setHDVoiceEnabled(true)
+        #expect(env.session.hdNotice == nil)                      // stale notice cleared
+        env.session.play()
+        #expect(env.session.playbackPhase == .preparingVoice)
+        await env.tearDown()
+    }
+}
