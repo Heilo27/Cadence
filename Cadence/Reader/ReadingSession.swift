@@ -76,10 +76,6 @@ final class ReadingSession {
     var naturalReadingAvailable: Bool { enricher.isModelAvailable }
 
 
-    /// The HD path (Kokoro) is retired: its Core ML models crash on current
-    /// Apple Silicon (FluidAudio #667 / NaN duration trap). We now deliver quality
-    /// through Apple's premium neural voices + prosody instead, so playback always
-    /// uses the Apple engine.
     /// Live voice diagnostic for the DEBUG badge: the resolved voice name +
     /// quality, plus how many neural voices are installed. Tells us at a glance
     /// whether the premium voice is actually being used.
@@ -89,9 +85,92 @@ final class ReadingSession {
         return "\(info?.name ?? "?") · \(info?.qualityLabel ?? "none") · \(neural) neural"
     }
 
-    private var engine: SpeechEngine { appleEngine }
+    // MARK: HD Voice (opt-in, default OFF)
+    //
+    // With the setting off the session never touches any of this: `currentEngine`
+    // stays `appleEngine` and playback is exactly the Apple path. HD is chosen
+    // per `play()` (never mid-utterance), and any HD failure drops the session
+    // back to Apple from the highlighted word instead of going silent.
 
-    /// HD toggle is no longer offered.
+    /// Models on disk + download state. One instance shared with the settings sheet.
+    let hdStore = HDVoiceModelStore()
+    private let hdSettings = HDVoiceSettings()
+    /// Built on first use; nil until HD is actually played.
+    private var hdEngine: PocketSpeechEngine?
+    /// Set once HD failed this session; cleared when the user switches HD back on.
+    private var hdFellBack = false
+    /// The engine serving the current/last `play()`. All transport calls go here.
+    private var currentEngine: SpeechEngine
+
+    /// Mirror of the persisted switch so the settings UI updates. Use `setHDVoiceEnabled`.
+    private(set) var hdVoiceEnabled: Bool
+    /// Why HD is off or fell back (crash sentinel or runtime failure), for the settings sheet.
+    private(set) var hdNotice: String?
+
+    private var engine: SpeechEngine { currentEngine }
+
+    private var shouldUseHD: Bool {
+        hdSettings.isEnabled && hdStore.isInstalled && !hdFellBack
+    }
+
+    func setHDVoiceEnabled(_ enabled: Bool) {
+        hdSettings.isEnabled = enabled      // also clears stale notices
+        hdVoiceEnabled = enabled
+        if enabled { hdFellBack = false }
+        hdNotice = enabled ? nil : hdNotice
+        restartIfEngineChanges()
+    }
+
+    /// Remove the downloaded models. Playback continues on Apple if HD was active.
+    func deleteHDVoice() {
+        let wasHD = currentEngine === hdEngine && hdEngine != nil
+        if wasHD { hdEngine?.stop() }
+        hdEngine?.deactivateAudioSession()   // releases the loaded models
+        hdStore.delete()
+        if wasHD {
+            currentEngine = appleEngine
+            isPaused = false
+            if isPlaying { play() }
+        }
+    }
+
+    /// The user flipped HD while this session is open: stop the old engine and, if
+    /// audio was running, continue from the same word on whichever engine now applies.
+    private func restartIfEngineChanges() {
+        let usesHD = currentEngine === hdEngine && hdEngine != nil
+        guard usesHD != shouldUseHD else { return }
+        currentEngine.stop()
+        isPaused = false
+        if isPlaying { play() }
+    }
+
+    private func selectEngine() -> SpeechEngine {
+        guard shouldUseHD else { return appleEngine }
+        if let hdEngine { return hdEngine }
+        let hd = PocketSpeechEngine(
+            synthesizer: FluidPocketSynthesizer(directory: hdStore.rootDirectory),
+            aligner: SpeechAnalyzerWordAligner(),
+            output: AVAudioEngineHDOutput())
+        wire(hd)
+        hdEngine = hd
+        return hd
+    }
+
+    /// HD gave up (load/synthesis error, timeout, bad audio, output lost). Remember
+    /// why, stop HD for the rest of this session, and carry on with Apple from the
+    /// word the reader is on. Never silence.
+    private func handleHDFailure(_ reason: String) {
+        Log.reader.error("HD engine failed, falling back to Apple: \(reason, privacy: .public)")
+        hdSettings.lastFailure = reason
+        hdNotice = reason
+        hdFellBack = true
+        hdEngine?.deactivateAudioSession()   // stops HD and frees its models
+        currentEngine = appleEngine
+        isPaused = false
+        if isPlaying { play() }
+    }
+
+    /// Legacy flag, unused. HD Voice is controlled by `hdVoiceEnabled` / `HDVoiceSettings`.
     var hdVoiceAvailable: Bool { false }
 
     var currentChapter: Chapter? {
@@ -107,6 +186,9 @@ final class ReadingSession {
         self.book = book
         self.context = context
         self.library = library
+        self.currentEngine = appleEngine
+        self.hdVoiceEnabled = hdSettings.isEnabled
+        self.hdNotice = hdSettings.autoDisabledReason ?? hdSettings.lastFailure
         // Restore saved presentation + position.
         if let p = book.progress {
             chapterIndex = p.chapterIndex
@@ -152,15 +234,27 @@ final class ReadingSession {
             guard let self, self.isPlaying else { return }
             self.playbackPhase = .playing
         }
-        appleEngine.onWord = onWord
-        appleEngine.onFinishChapter = onFinish
-        appleEngine.onDidBeginAudio = onBegin
+        wireCallbacks = (onWord, onFinish, onBegin)
+        wire(appleEngine)
 
         appleEngine.onFailure = { [weak self] reason in
             Log.reader.error("Apple engine failed: \(reason, privacy: .public)")
             self?.isPlaying = false
             self?.playbackPhase = .idle
             self?.playbackError = reason
+        }
+    }
+
+    /// Shared highlight/finish/begin callbacks, applied to every engine.
+    private var wireCallbacks: (word: (SpokenWord) -> Void, finish: () -> Void, begin: () -> Void)?
+
+    private func wire(_ target: SpeechEngine) {
+        guard let cb = wireCallbacks else { return }
+        target.onWord = cb.word
+        target.onFinishChapter = cb.finish
+        target.onDidBeginAudio = cb.begin
+        if target is PocketSpeechEngine {
+            target.onFailure = { [weak self] reason in self?.handleHDFailure(reason) }
         }
     }
 
@@ -232,9 +326,14 @@ final class ReadingSession {
         isPlaying = true
         playbackError = nil
         let startToken = max(0, highlightedTokenIndex)
-        playbackPhase = .synthesizing
+        // Pick the engine for this play. A switch stops the previous one first so
+        // two engines never talk at once.
+        let chosen = selectEngine()
+        if chosen !== currentEngine { currentEngine.stop() }
+        currentEngine = chosen
+        playbackPhase = chosen === appleEngine ? .synthesizing : .preparingVoice
         Log.reader.notice("""
-            play() ch=\(self.chapterIndex) startToken=\(startToken) Apple \
+            play() ch=\(self.chapterIndex) startToken=\(startToken) \(chosen === self.appleEngine ? "Apple" : "HD") \
             words=\(chapter.words.count) rate=\(self.speechRate) voice=\(self.voiceGender.rawValue, privacy: .public)
             """)
         // Speak IMMEDIATELY with the chapter text as written. Prosody enrichment
