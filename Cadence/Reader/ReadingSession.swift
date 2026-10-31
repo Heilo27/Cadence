@@ -19,12 +19,12 @@ final class ReadingSession {
     private(set) var loadError: String?
 
     // Position
-    private(set) var chapterIndex: Int = 0
+    private(set) var chapterIndex: Int = 0 { didSet { publishReadingPosition() } }
     /// The token currently highlighted (spoken or tapped). -1 == none.
-    var highlightedTokenIndex: Int = -1
+    var highlightedTokenIndex: Int = -1 { didSet { publishReadingPosition() } }
 
     // Playback
-    private(set) var isPlaying = false
+    private(set) var isPlaying = false { didSet { publishPlaybackLoad() } }
     var isAudioMode = false
 
     /// What the playback pipeline is doing right now, so the UI can show honest
@@ -100,7 +100,7 @@ final class ReadingSession {
     /// Set once HD failed this session; cleared when the user switches HD back on.
     private var hdFellBack = false
     /// The engine serving the current/last `play()`. All transport calls go here.
-    private var currentEngine: SpeechEngine
+    private var currentEngine: SpeechEngine { didSet { publishPlaybackLoad() } }
 
     /// Mirror of the persisted switch so the settings UI updates. Use `setHDVoiceEnabled`.
     private(set) var hdVoiceEnabled: Bool
@@ -108,6 +108,20 @@ final class ReadingSession {
     private(set) var hdNotice: String?
 
     private var engine: SpeechEngine { currentEngine }
+
+    /// Tell the narration pass where the reader is, so it bakes the sentences about to be
+    /// spoken before the ones behind them. Every path that moves the reader (spoken words,
+    /// taps, chapter changes) goes through the two `didSet`s that call this.
+    private func publishReadingPosition() {
+        library.prosodyPass.readingPosition = .init(chapter: chapterIndex, token: max(0, highlightedTokenIndex))
+    }
+
+    /// Tell the narration pass whether the HD voice is speaking, so it yields the device to
+    /// audio. Apple's engine is light enough to share the device with the bake.
+    private func publishPlaybackLoad() {
+        library.prosodyPass.isAudioPlaying = isPlaying
+        library.prosodyPass.isHDSynthesisActive = isPlaying && currentEngine === hdEngine && hdEngine != nil
+    }
 
     private var shouldUseHD: Bool {
         hdSettings.isEnabled && hdStore.isInstalled && !hdFellBack
@@ -216,6 +230,7 @@ final class ReadingSession {
         appleEngine.pronunciationEntries = library.pronunciation.entries
         // Prioritize this book in the background pass and pause other books' baking.
         library.prosodyPass.activeReadingBookID = book.id
+        publishReadingPosition()
         wireEngines()
         nowPlaying.attach(to: self)
     }
@@ -373,6 +388,7 @@ final class ReadingSession {
         // Release priority so the background pass resumes other books.
         if library.prosodyPass.activeReadingBookID == book.id {
             library.prosodyPass.activeReadingBookID = nil
+            library.prosodyPass.readingPosition = nil
         }
     }
 

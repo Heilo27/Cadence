@@ -50,6 +50,16 @@ struct LibraryView: View {
                 Button(action: onImport) { Image(systemName: "plus") }
                     .accessibilityLabel("Add Book")
             }
+            // Offered only while narration is still being prepared. Starting it here is the
+            // explicit user action iOS requires for a continued-processing task.
+            if library.narrationTasks.canOfferPrepare {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { library.narrationTasks.startPrepare() } label: {
+                        Image(systemName: "waveform.badge.magnifyingglass")
+                    }
+                    .accessibilityLabel("Finish preparing narration in the background")
+                }
+            }
         }
         .sheet(isPresented: $showSettings) {
             LibrarySettingsView(library: library)

@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
 import Observation
+import OSLog
 
 /// Enriches whole books with prosody in the BACKGROUND, so that by the time the
 /// user presses play a book already sounds natural (not flat) from the first
@@ -14,6 +15,12 @@ import Observation
 ///
 /// The reader shares the SAME `ProsodyStore` instance for the open book (via
 /// `store(for:)`), so background writes and playback reads see each other.
+///
+/// Queue policy: one book bakes at a time. The book being read goes first, the rest follow
+/// most-recently-opened first (a never-opened book counts from when it was added). The pass
+/// never competes with HD synthesis: while the HD voice is speaking it sleeps. It can be
+/// suspended (background time expired, or the model refused work while backgrounded) and
+/// resumes from the per-sentence cache with nothing lost but the sentence in flight.
 @MainActor
 @Observable
 final class ProsodyPassCoordinator {
@@ -30,13 +37,81 @@ final class ProsodyPassCoordinator {
     /// The book currently being read, if any. Its baking is prioritized and other
     /// books' baking pauses so the reader's audio never contends with the model.
     var activeReadingBookID: UUID? {
-        didSet { if activeReadingBookID != oldValue { kick() } }
+        didSet {
+            guard activeReadingBookID != oldValue else { return }
+            // Opening a book makes it the most recent one, whatever SwiftData's
+            // `lastOpenedAt` says yet, so it stays ahead of the others after the reader closes.
+            if let id = activeReadingBookID, queue.contains(id) { recency[id] = .now }
+            kick()
+        }
+    }
+
+    /// True while the HD voice is synthesizing speech. The pass sleeps for the duration so the
+    /// model and the synthesizer never share the device at the same time; audio always wins.
+    /// Set by the reading session (`ReadingSession.publishPlaybackLoad`).
+    @ObservationIgnored var isHDSynthesisActive = false
+
+    /// True while the reading session is speaking (either voice). In the background that is
+    /// what keeps the process running (audio background mode), so the pass must not give up
+    /// when the short `beginBackgroundTask` grant ends. `onAudioPlayingChanged` lets the
+    /// background runner ask for more time when audio stops while the app is backgrounded.
+    @ObservationIgnored var isAudioPlaying = false {
+        didSet { if oldValue != isAudioPlaying { onAudioPlayingChanged?() } }
+    }
+    @ObservationIgnored var onAudioPlayingChanged: (() -> Void)?
+
+    /// The app is in the background. A refusal from the model in this state (iOS rate-limits
+    /// Foundation Models for background processes on battery) is not a model fault: the pass
+    /// suspends instead and resumes when the app is foregrounded.
+    private(set) var isBackgrounded = false
+
+    /// The pass has been told to stop for now (background time expired, or the model refused
+    /// work in the background). The queue is kept; `enterForeground()` resumes it.
+    private(set) var isSuspended = false
+
+    /// Where a sentence sits in a book: its chapter and the chapter-global index of its first word.
+    struct ReadingPosition: Comparable, Equatable {
+        let chapter: Int
+        let token: Int
+        static func < (a: Self, b: Self) -> Bool {
+            a.chapter != b.chapter ? a.chapter < b.chapter : a.token < b.token
+        }
+    }
+
+    /// Where the reader is in the book being read (nil when none is open). The pass bakes the
+    /// open book from here forward, chapter by chapter ahead of playback, then wraps to the
+    /// part already read. Updated by the reading session as the highlight moves.
+    @ObservationIgnored var readingPosition: ReadingPosition?
+
+    /// A book's sentences, in reading order, with the position of each.
+    typealias BakeInput = (sentences: [(text: String, context: ProsodyContext)], positions: [ReadingPosition])
+
+    /// A book waiting to be baked and how recently the reader touched it.
+    struct Entry: Equatable {
+        let id: UUID
+        /// `lastOpenedAt`, or `addedAt` for a book never opened.
+        let recency: Date
     }
 
     private var stores: [UUID: ProsodyStore] = [:]
     private var queue: [UUID] = []
+    private var recency: [UUID: Date] = [:]
     private var isRunning = false
+    private var runTask: Task<Void, Never>?
     private var context: ModelContext?
+
+    /// Called when the pass has nothing left to bake (every book done, or the model faulted),
+    /// so the background runner can release its background time and tasks early.
+    var onDrained: (() -> Void)?
+
+    /// Test seams. In the app all three are nil/default.
+    /// `availability` replaces the device/test-host check; `sentenceSource` replaces fetching
+    /// the SwiftData `Book` and parsing its EPUB.
+    private let availability: (() -> Bool)?
+    private let sentenceSource: ((UUID) async -> BakeInput?)?
+    private let baker: ProsodyBaker
+    /// How often a sleeping pass re-checks whether HD speech has stopped.
+    private let pollInterval: Duration
 
     /// Inter-sentence pause so sustained model calls don't overheat the device.
     private let throttle: Duration
@@ -44,9 +119,17 @@ final class ProsodyPassCoordinator {
     /// Where the baked-book set persists. `.standard` in the app; tests inject a scratch suite.
     private let defaults: UserDefaults
 
-    init(throttle: Duration = .milliseconds(200), defaults: UserDefaults = .standard) {
+    init(throttle: Duration = .milliseconds(200), defaults: UserDefaults = .standard,
+         pollInterval: Duration = .milliseconds(500),
+         baker: ProsodyBaker = .shared,
+         availability: (() -> Bool)? = nil,
+         sentenceSource: ((UUID) async -> BakeInput?)? = nil) {
         self.throttle = throttle
         self.defaults = defaults
+        self.pollInterval = pollInterval
+        self.baker = baker
+        self.availability = availability
+        self.sentenceSource = sentenceSource
     }
 
     /// Consecutive generation failures that abort the pass for this launch. A run of failures
@@ -69,7 +152,11 @@ final class ProsodyPassCoordinator {
     /// Whether the background pass can run at all on this device. Never under a test host:
     /// the pass would keep the host busy over the DEBUG sample books after the tests finish,
     /// and `xcodebuild test` would never exit (see `AppEnvironment.isRunningTests`).
-    var isAvailable: Bool { !AppEnvironment.isRunningTests && !modelFaulted && ProsodyBaker.isModelAvailable }
+    var isAvailable: Bool {
+        guard !modelFaulted else { return false }
+        if let availability { return availability() }
+        return !AppEnvironment.isRunningTests && ProsodyBaker.isModelAvailable
+    }
 
     func setContext(_ context: ModelContext) { self.context = context }
 
@@ -82,88 +169,144 @@ final class ProsodyPassCoordinator {
         return s
     }
 
-    /// Enqueue books that aren't fully baked yet. Safe to call repeatedly.
+    /// Enqueue books that aren't fully baked yet. Safe to call repeatedly: every call after the
+    /// library changes (import, launch) is how a new book joins the queue.
     func enqueue(_ books: [Book]) {
+        enqueue(entries: books.map { Entry(id: $0.id, recency: $0.lastOpenedAt ?? $0.addedAt) })
+    }
+
+    /// `enqueue(_:)` over plain values: the part that needs no SwiftData `Book`.
+    func enqueue(entries: [Entry]) {
         guard isAvailable else { return }
         let done = doneBookIDs
-        for book in books where !done.contains(book.id.uuidString) {
-            if !queue.contains(book.id) {
-                queue.append(book.id)
-                if progress[book.id] == nil { progress[book.id] = 0 }
+        for entry in entries where !done.contains(entry.id.uuidString) {
+            recency[entry.id] = max(recency[entry.id] ?? .distantPast, entry.recency)
+            if !queue.contains(entry.id) {
+                queue.append(entry.id)
+                if progress[entry.id] == nil { progress[entry.id] = 0 }
             }
         }
         kick()
     }
 
+    /// The queued books in the order they will bake: the book being read, then the rest most
+    /// recently opened first (ties keep the order they were queued in).
+    var pendingOrder: [UUID] { Self.order(queue, recency: recency, active: activeReadingBookID) }
+
+    nonisolated static func order(_ ids: [UUID], recency: [UUID: Date], active: UUID?) -> [UUID] {
+        let ranked = ids.enumerated().sorted { a, b in
+            let (ra, rb) = (recency[a.element] ?? .distantPast, recency[b.element] ?? .distantPast)
+            return ra != rb ? ra > rb : a.offset < b.offset
+        }.map(\.element)
+        guard let active, let i = ranked.firstIndex(of: active) else { return ranked }
+        return [active] + ranked[..<i] + ranked[(i + 1)...]
+    }
+
+    /// Mean progress over the books that were unfinished when queued (1.0 when there are none).
+    /// Feeds the system's progress UI for a continued-processing task.
+    var overallProgress: Double {
+        progress.isEmpty ? 1 : progress.values.reduce(0, +) / Double(progress.count)
+    }
+
+    var hasPendingWork: Bool { !queue.isEmpty }
+
+    // MARK: Lifecycle (background handoff)
+
+    /// The app moved to the background. The pass keeps going on whatever time iOS grants.
+    func enterBackground() { isBackgrounded = true }
+
+    /// The app is active again: lift any suspension and resume from the cache.
+    func enterForeground() {
+        isBackgrounded = false
+        isSuspended = false
+        kick()
+    }
+
+    /// Stop at the next sentence boundary, keeping the queue. Used when iOS says background
+    /// time is up; the sentence in flight finishes, everything baked so far is already cached.
+    func suspendForExpiry() { isSuspended = true }
+
+    /// Wait for the current run to end (finished, suspended or faulted). Test and
+    /// background-task plumbing; a no-op when nothing is running.
+    func waitUntilIdle() async { await runTask?.value }
+
+    /// Persist every book's cache now (before the process is suspended).
+    func flushAll() async {
+        for store in stores.values { await store.flush() }
+    }
+
     // MARK: Driver
 
     private func kick() {
-        guard isAvailable, !isRunning, !queue.isEmpty else { return }
+        guard isAvailable, !isRunning, !isSuspended, !queue.isEmpty else { return }
         isRunning = true
-        Task { await run() }
+        runTask = Task { await run() }
     }
 
     private func run() async {
         defer { isRunning = false }
-        // The ONE shared baker — a second session would run the model concurrently
-        // with the reader's warming and trap. See ProsodyBaker.shared.
-        let baker = ProsodyBaker.shared
-        while !queue.isEmpty {
-            // Prefer the actively-read book so its enrichment lands first.
-            let bookID = pickNext()
-            guard let book = fetchBook(bookID) else {
-                queue.removeAll { $0 == bookID }; continue
-            }
+        while !queue.isEmpty, !isSuspended {
+            // The book being read first so its enrichment lands first, then most recent.
+            guard let bookID = pendingOrder.first else { break }
             bakingBookID = bookID
-            let finished = await bake(book: book, using: baker)
+            let finished = await bake(bookID)
             bakingBookID = nil
-            // A book preempted by the reader stays queued; its baked sentences are
+            // A book preempted by the reader or suspended stays queued; its baked sentences are
             // already in the store, so resuming it later skips them.
             if finished { queue.removeAll { $0 == bookID } }
         }
+        if queue.isEmpty { onDrained?() }
     }
 
-    /// Pick the actively-read book if it's queued, else FIFO.
-    private func pickNext() -> UUID {
-        if let active = activeReadingBookID, queue.contains(active) { return active }
-        return queue[0]
-    }
-
-    /// Returns false when the pass yielded to a different book the reader opened
-    /// (the book stays queued), true when this book needs no further passes.
-    private func bake(book: Book, using baker: ProsodyBaker) async -> Bool {
+    /// Returns false when the pass yielded (to a different book the reader opened, or a
+    /// suspension; the book stays queued), true when this book needs no further passes.
+    private func bake(_ bookID: UUID) async -> Bool {
         // A book already marked done at this prompt version needs no work at all.
-        // Checked here as well as in `enqueue` because the parse below is the
-        // expensive part: unzipping the EPUB and re-hashing every sentence just to
-        // confirm a finished book is finished burned real battery on every launch.
-        guard !isBaked(book.id) else {
-            progress[book.id] = 1.0
+        // Checked here as well as in `enqueue` because the parse is the expensive part:
+        // unzipping the EPUB and re-hashing every sentence just to confirm a finished book is
+        // finished burned real battery on every launch.
+        guard !isBaked(bookID) else {
+            progress[bookID] = 1.0
             return true
         }
+        guard let input = await loadSentences(bookID) else { return true }
+        return await bakeSentences(bookID: bookID, sentences: input.sentences,
+                                   positions: input.positions, using: baker)
+    }
 
+    /// Flattened sentences of a book, each with its context; nil when the book is gone or
+    /// unreadable (it is dropped from the queue).
+    private func loadSentences(_ bookID: UUID) async -> BakeInput? {
+        if let sentenceSource { return await sentenceSource(bookID) }
+        guard let book = fetchBook(bookID) else { return nil }
         let url = book.storedURL
         guard let doc = try? await Task.detached(priority: .utility, operation: {
             try EPUBParser.parse(url: url)
-        }).value else { return true }
+        }).value else { return nil }
 
-        // Flatten all chapter sentences, each with its context. Contexts are built per CHAPTER
-        // (quote state and neighbours never cross a chapter) by the same ProsodyContext.build
-        // the playback engine uses, so both paths prompt the model identically.
+        // Contexts are built per CHAPTER (quote state and neighbours never cross a chapter) by
+        // the same ProsodyContext.build the playback engine uses, so both paths prompt the
+        // model identically.
         var sentences: [(text: String, context: ProsodyContext)] = []
-        for chapter in doc.chapters {
+        var positions: [ReadingPosition] = []
+        for (chapterIndex, chapter) in doc.chapters.enumerated() {
             let ss = SentenceChunker.sentences(text: chapter.plainText,
                                                tokens: chapter.words, from: 0)
             let contexts = ProsodyContext.build(ss)
             sentences.append(contentsOf: zip(ss, contexts).map { ($0.text, $1) })
+            positions.append(contentsOf: ss.map { ReadingPosition(chapter: chapterIndex, token: $0.firstTokenIndex) })
         }
-        return await bakeSentences(bookID: book.id, sentences: sentences, using: baker)
+        return (sentences, positions)
     }
 
     /// The bake loop over a book's already-flattened sentences. Split from `bake(book:using:)`
     /// (which needs a SwiftData `Book` and a stored EPUB) so the loop's stop, fault and
     /// done-marking rules can be driven with injected sentences and a scripted model.
     /// Same return contract as `bake(book:using:)`.
+    /// `positions` (one per sentence, ascending) lets the open book bake from the reader's
+    /// place forward; without it, or for a book nobody is reading, sentences go in book order.
     func bakeSentences(bookID: UUID, sentences: [(text: String, context: ProsodyContext)],
+                       positions: [ReadingPosition]? = nil,
                        using baker: ProsodyBaker) async -> Bool {
         guard !sentences.isEmpty else { markDone(bookID); return true }
 
@@ -173,31 +316,60 @@ final class ProsodyPassCoordinator {
         var consecutiveFailures = 0
         let total = sentences.count
 
-        for (sentence, context) in sentences {
-            // Yield to a book being actively read. If it's queued, hand the pass
-            // over to it now: waiting for this book to finish first left the open
-            // book unbaked for hours. If it's already baked, pause here so
-            // playback gets the model to itself.
-            while let active = activeReadingBookID, active != bookID {
-                if queue.contains(active) {
+        // Visit each sentence once. The cursor starts at the top of the book and, while this
+        // book is the one being read, follows the reader: the sentences about to be spoken are
+        // baked before anything behind them, and the part already read is picked up last.
+        var visited = [Bool](repeating: false, count: total)
+        var cursor = 0
+        var followedIndex: Int?
+        for _ in 0..<total {
+            // Yield before every sentence. Stop for good if suspended; hand the pass to a
+            // different book the reader just opened (waiting for this book to finish first
+            // left the open book unbaked for hours); sleep while the HD voice is speaking so
+            // audio gets the device to itself.
+            while true {
+                if isSuspended { await store.flush(); return false }
+                if let active = activeReadingBookID, active != bookID, queue.contains(active) {
                     await store.flush()
                     return false
                 }
-                try? await Task.sleep(for: .milliseconds(500))
+                guard isHDSynthesisActive else { break }
+                try? await Task.sleep(for: pollInterval)
             }
+            // Pick after any wait: the reader may have moved while this pass slept.
+            if bookID == activeReadingBookID, let positions, positions.count == total,
+               let at = readingPosition {
+                let idx = Self.sentenceIndex(containing: at, in: positions)
+                if idx != followedIndex { followedIndex = idx; cursor = idx }
+            }
+            while visited[cursor] { cursor = (cursor + 1) % total }
+            visited[cursor] = true
+            let (sentence, context) = sentences[cursor]
             if await store.contains(sentence) {
                 completed += 1
             } else {
+                let began = ContinuousClock.now
+                let interval = Log.prosodySignposter.beginInterval("bakeSentence")
                 let baked = await baker.bake(sentence, store: store, context: context)
+                Log.prosodySignposter.endInterval("bakeSentence", interval)
                 completed += 1
+                if !baked.failed { recordTiming(since: began) }
                 if baked.failed {
                     failures += 1
                     consecutiveFailures += 1
                     if consecutiveFailures >= Self.maxConsecutiveFailures {
-                        Log.prosody.error("prosody pass stopped: \(consecutiveFailures) consecutive generation failures")
-                        modelFaulted = true
                         await store.flush()
                         progress[bookID] = Double(completed - failures) / Double(total)
+                        if isBackgrounded {
+                            // Rate limiting, not a broken model: Foundation Models throttles
+                            // background processes on battery. Park the pass until the app is
+                            // foregrounded rather than disabling it for the launch.
+                            Log.prosody.notice("prosody pass suspended: model refused work in the background")
+                            isSuspended = true
+                            return false
+                        }
+                        Log.prosody.error("prosody pass stopped: \(consecutiveFailures) consecutive generation failures")
+                        modelFaulted = true
                         queue.removeAll()
                         return true
                     }
@@ -223,6 +395,34 @@ final class ProsodyPassCoordinator {
         // next launch re-walks it: baked sentences are skipped via the store, failed ones retry.
         if failures == 0 { markDone(bookID) }
         return true
+    }
+
+    /// Index of the sentence the position falls in: the last sentence starting at or before it
+    /// (the first sentence when the position precedes them all). `positions` is ascending.
+    nonisolated static func sentenceIndex(containing at: ReadingPosition, in positions: [ReadingPosition]) -> Int {
+        var lo = 0, hi = positions.count       // first index whose position is > `at`
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if positions[mid] <= at { lo = mid + 1 } else { hi = mid }
+        }
+        return max(0, lo - 1)
+    }
+
+    // MARK: Timing
+
+    @ObservationIgnored private var meter = ProsodyBakeMeter()
+
+    /// Rolling generation speed of this launch's pass (see `ProsodyBakeMeter`).
+    var bakeStats: ProsodyBakeMeter.Snapshot { meter.snapshot(at: .now) }
+
+    private func recordTiming(since start: ContinuousClock.Instant) {
+        let elapsed = start.duration(to: .now)
+        let ms = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
+        meter.record(milliseconds: ms, at: .now)
+        guard meter.total % 25 == 0 else { return }
+        let stats = meter.snapshot(at: .now)
+        Log.prosodySignposter.emitEvent("bakeRate", "\(stats.sentencesPerMinute, format: .fixed(precision: 1)) sentences/min, \(stats.averageMilliseconds, format: .fixed(precision: 0)) ms avg")
+        Log.prosody.notice("prosody pass: \(stats.sentencesPerMinute, format: .fixed(precision: 1)) sentences/min, \(stats.averageMilliseconds, format: .fixed(precision: 0)) ms/sentence avg over last \(ProsodyBakeMeter.recentCount), \(stats.total) generated")
     }
 
     private func markDone(_ id: UUID) {

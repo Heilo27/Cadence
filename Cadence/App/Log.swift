@@ -14,4 +14,6 @@ enum Log {
     static let reader = Logger(subsystem: subsystem, category: "Reader")
     static let library = Logger(subsystem: subsystem, category: "Library")
     static let prosody = Logger(subsystem: subsystem, category: "Prosody")
+    /// Intervals and rate events for the narration pass; view in Instruments (os_signpost).
+    static let prosodySignposter = OSSignposter(subsystem: subsystem, category: "Prosody")
 }

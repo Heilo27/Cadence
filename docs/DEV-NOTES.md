@@ -5,7 +5,7 @@ Moved from CLAUDE.md (token audit 2026-10-11).
 ## Build
 - `xcodegen generate` regenerates the project. **Do not** hand-edit `Cadence.xcodeproj`.
 - Build: `xcodebuild -project Cadence.xcodeproj -scheme Cadence -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' build`
-- Test: same with `test` against a booted sim id. 281 tests in 37 suites green (2026-10-31, single launch, no host restart; Swift Testing summary line). XCTest reports `Executed 0 tests` because the suite is Swift Testing.
+- Test: same with `test` against a booted sim id. 299 tests in 38 suites green (2026-10-31, single launch, no host restart; Swift Testing summary line). XCTest reports `Executed 0 tests` because the suite is Swift Testing.
 
 ## Architecture (key seams)
 - `SpeechEngine` protocol → `AppleSpeechEngine` (default, word-boundary highlight via `willSpeakRangeOfSpeechString`) + `PocketSpeechEngine` (opt-in HD, default OFF; see HD Voice). Reader talks only to the protocol.
@@ -59,6 +59,24 @@ Moved from CLAUDE.md (token audit 2026-10-11).
 - **Scene breaks match whole class names only** (`HTMLText.replaceSceneBreaks`). Calibre editions class every body paragraph `pagebreak`; a substring match on "break" replaced whole chapters with rows of ⁂. A separator paragraph with no text becomes ⁂. A paragraph with text that carries a break class (Calibre's `break` = first paragraph of a new scene) keeps its text, with ⁂ drawn before it.
 - **The background pass yields to the open book.** If the book being read is still queued, the pass flushes the book it is baking and switches immediately. The yielded book stays queued and skips its stored sentences on resume. Previously the open book waited until the other book finished.
 - **Library badge:** only the book currently baking (`bakingBookID`) shows a spinner and a percentage, to one decimal. Other unfinished books show "Narration queued".
+
+## Library-wide narration queue and background behaviour (2026-10-31)
+- **What the user gets:** every saved book gets its narration pass without being opened. The book being read always goes first; the rest follow most recently opened first (a never-opened book counts from when it was added). A newly imported book joins the queue by itself. Opening a different book mid-run moves it to the front at the next sentence boundary; the book that yielded keeps its baked sentences and carries on later without redoing any.
+- **Reader-position-forward:** for the open book the pass starts at the sentence the reader is on, bakes forward to the end, then wraps to the part behind. If the reader jumps (a seek, a chapter change) the pass follows at once. A book with no open reader bakes from the start.
+- **Never in the way of playback:** while HD voice synthesis is running the pass holds (it polls and carries on after). Foreground generation is throttled as before.
+- **Backgrounding, in order of strength:**
+  1. Audio playing: the audio background mode keeps the app alive, so the pass simply carries on. A short time grant expiring changes nothing then.
+  2. Otherwise on leaving the app (and a book is still queued) the app asks iOS for extra time (`beginBackgroundTask`, tens of seconds, not guaranteed). If audio stops while backgrounded, it asks again. When the grant runs out the pass suspends, flushes its cache and keeps the queue; the grant is ended before the handler returns.
+  3. Finish preparing narration (button in the library toolbar, shown only while books are unfinished): an iOS 26 continued-processing task. It keeps the pass running after the user leaves, with the system's progress UI. The user can cancel it from there.
+  4. Overnight: a `BGProcessingTask`, scheduled when the app backgrounds with work left, runs while the device is charging, when iOS chooses.
+  Coming back to the foreground, or the next launch, resumes from the per-sentence cache; at most about one second of generation is lost on a suspend.
+- **Speed meter:** `ProsodyBakeMeter` records only sentences the model actually generated (cache hits are free), and logs sentences per minute and mean time, so on-device throughput can be compared with a listener's 10 to 12 sentences a minute.
+- **Where:** `ProsodyPassCoordinator` (queue, order, reader-follow, suspend), `ProsodyBackgroundRunner` (lifecycle and the time-grant seam, `BackgroundTimeProviding`), `ProsodyBackgroundTasks` (BackgroundTasks; identifiers `com.heiloprojects.cadence.narration.prepare` and `.overnight` in `Info.plist` with the `processing` background mode). Tests: `ProsodyPassQueueTests`, driven through the coordinator's seams with a scripted model.
+- **Limits, honestly:**
+  - Foundation Models is rate-limited when the app is in the background on battery (https://developer.apple.com/forums/thread/789788). Background baking on battery can slow or fail; the pass retries and the 10-consecutive-failure stop still applies. Charging is the reliable case.
+  - A continued-processing task needs a user tap, shows system progress UI and can be cancelled (WWDC25 session 227). It can never start on its own.
+  - The `BGProcessingTask` overnight run is unverified: iOS decides whether and when it runs, and how long.
+  - Nothing here can be verified in the simulator: no model, no real background suspension, no BackgroundTasks launch. The tests prove the queue, order, resume and the handoff logic (a fake time provider fires the expiry). Real generation speed, grant lengths and task behaviour need a device.
 
 ## Voice lookup by identifier, and the test-host guard (2026-10-31)
 - **Voice lookup:** iOS 26.0/26.1 regressed `AVSpeechSynthesisVoice(language:)` (returns the default voice, not the best: https://developer.apple.com/forums/thread/804648). Every voice handed to an utterance is now fetched with `AVSpeechSynthesisVoice(identifier:)`: `SpeechTuning.voice(identifier:)` / `resolveVoice(identifier:gender:)` (a chosen voice, else the old premium > enhanced > default pick). The automatic pick itself re-fetches its winner by identifier. The language lookup survives only as the last resort when no English voice is installed. Revert = `git revert` of this commit; there is no setting, the automatic pick chooses the same voice as before.

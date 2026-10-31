@@ -28,10 +28,9 @@ struct RootView: View {
             allowsMultipleSelection: true
         ) { result in
             if case .success(let urls) = result {
-                Task {
-                    await importer.importURLs(urls, context: context)
-                    library.prosodyPass.enqueue(books)   // pre-bake newly added books
-                }
+                // New books reach the narration queue through `.onChange(of: books)` below,
+                // which sees the library after the import (a snapshot taken here would not).
+                Task { await importer.importURLs(urls, context: context) }
             }
         }
         .task {
