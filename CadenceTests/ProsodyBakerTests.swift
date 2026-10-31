@@ -253,6 +253,8 @@ final class ScriptedModel {
     private let respondDelay: Duration
     private(set) var sessionsMade = 0
     private(set) var respondCounts: [Int] = []
+    /// Every prompt the baker sent, in order.
+    private(set) var prompts: [String] = []
     private var respondsStarted = 0
     private var active = 0
     private(set) var maxConcurrentResponds = 0
@@ -281,6 +283,7 @@ final class ScriptedModel {
 
         func respond(to prompt: String) async throws -> String {
             model.respondCounts[index] += 1
+            model.prompts.append(prompt)
             model.active += 1
             model.maxConcurrentResponds = max(model.maxConcurrentResponds, model.active)
             defer { model.active -= 1 }

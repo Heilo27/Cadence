@@ -60,8 +60,58 @@ final class ProsodyBaker {
     Do not use <prosody> or any other tag. Do not wrap output in code fences. If \
     unsure, return just <speak>the sentence</speak> with no marks.
 
+    CONTEXT: the input may also show the PREVIOUS and NEXT sentence, and says whether \
+    the target is narration, dialogue (a character speaking) or mixed. They are for \
+    understanding only, so you can pick the word a speaker or narrator would really \
+    stress. The sentence to mark is ONLY the text between [TARGET START] and \
+    [TARGET END]: mark only inside it, and return only that sentence. Never include, \
+    repeat or reword the context sentences or the [TARGET] labels.
+
     Return only the <speak> markup, nothing else.
     """
+
+    /// Longest context line (previous / next sentence) put in the prompt, in characters.
+    /// Context is a hint, not payload: a long run-on neighbour must not crowd out the
+    /// ~4096-token window shared with the target.
+    static let maxContextCharacters = 240
+
+    /// The ONE prompt builder: the live path, the background pass and the PauseLab harness
+    /// all send exactly this. The target sits between `[TARGET START]`/`[TARGET END]`; the
+    /// context lines are book text, so they are sanitized (one line, delimiter look-alikes
+    /// neutralized, control characters dropped) and truncated.
+    static func prompt(target: String, context: ProsodyContext) -> String {
+        var lines: [String] = []
+        if let previous = contextLine(context.previous, keepEnd: true) {
+            lines.append("PREVIOUS SENTENCE (context only, never output): \(previous)")
+        }
+        lines.append("The target is: \(context.kind.rawValue)")
+        lines.append("[TARGET START]")
+        lines.append(neutralizeLabels(target.trimmingCharacters(in: .whitespacesAndNewlines)))
+        lines.append("[TARGET END]")
+        if let next = contextLine(context.next, keepEnd: false) {
+            lines.append("NEXT SENTENCE (context only, never output): \(next)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// A context sentence as one clean line, or nil when nothing is left. Truncation keeps the
+    /// part nearest the target: the END of the previous sentence, the START of the next.
+    private static func contextLine(_ text: String?, keepEnd: Bool) -> String? {
+        guard let text else { return nil }
+        let cleaned = neutralizeLabels(text)
+            .unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? " " : String($0) }.joined()
+            .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        guard !cleaned.isEmpty else { return nil }
+        guard cleaned.count > maxContextCharacters else { return cleaned }
+        return keepEnd ? "…" + cleaned.suffix(maxContextCharacters) : cleaned.prefix(maxContextCharacters) + "…"
+    }
+
+    /// Book text must not be able to forge the target delimiters. Only the brackets change,
+    /// so no word of the sentence does (the guard compares words).
+    private static func neutralizeLabels(_ text: String) -> String {
+        text.replacingOccurrences(of: "[TARGET", with: "(TARGET").replacingOccurrences(of: "TARGET START]", with: "TARGET START)")
+            .replacingOccurrences(of: "TARGET END]", with: "TARGET END)")
+    }
 
     /// Longest target sentence we will hand the model, in characters. The on-device
     /// context window is ~4096 tokens shared by instructions, prompt and output; a
@@ -154,7 +204,7 @@ final class ProsodyBaker {
     /// What does NOT: a generation failure of any other kind (see `Generation.failed`).
     /// Caching those poisoned whole books: once the old shared session overflowed, every
     /// remaining sentence "failed" and was stored plain forever.
-    func bake(_ sentence: String, store: ProsodyStore?) async -> Baked {
+    func bake(_ sentence: String, store: ProsodyStore?, context: ProsodyContext = .standalone) async -> Baked {
         let trimmed = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return Baked(ssml: Self.wrap(sentence), enriched: false) }
 
@@ -168,7 +218,7 @@ final class ProsodyBaker {
             return Baked(ssml: plain, enriched: false)
         }
 
-        switch await generateOutcome(sentence) {
+        switch await generateOutcome(sentence, context: context) {
         case .output(let raw):
             guard let ssml = Self.finalize(raw: raw, original: sentence) else {
                 // ProsodyGuard rejected the output: a real, cacheable answer, "this
@@ -190,13 +240,13 @@ final class ProsodyBaker {
     /// Raw (unvalidated) model output for one sentence, or nil when the model is
     /// unavailable, declined or failed. Internal so the PauseLab harness can record it
     /// and replay `finalize` offline.
-    func generate(_ sentence: String) async -> String? {
-        if case .output(let raw) = await generateOutcome(sentence) { return raw }
+    func generate(_ sentence: String, context: ProsodyContext = .standalone) async -> String? {
+        if case .output(let raw) = await generateOutcome(sentence, context: context) { return raw }
         return nil
     }
 
     /// One serialized model attempt on a fresh session, classified.
-    func generateOutcome(_ sentence: String) async -> Generation {
+    func generateOutcome(_ sentence: String, context: ProsodyContext = .standalone) async -> Generation {
         // Chain onto any in-flight generation so the model is never re-entered
         // (which would SIGTRAP). Each call waits for the prior one to finish, then
         // runs; the chain advances one at a time.
@@ -207,7 +257,8 @@ final class ProsodyBaker {
             _ = await previous?.value      // wait for the prior generation to end
             guard let self, let session = self.makeSession() else { return .failed }
             do {
-                return .output(Self.unfence(try await session.respond(to: sentence)))
+                let raw = try await session.respond(to: Self.prompt(target: sentence, context: context))
+                return .output(Self.unfence(Self.dropEchoedLabels(raw)))
             } catch let ProsodyModelError.declined(reason) {
                 Log.prosody.notice("model declined sentence: \(reason, privacy: .public)")
                 return .declined
@@ -221,6 +272,13 @@ final class ProsodyBaker {
         // Clear the gate only if we're still the tail of the chain.
         if myToken == chainToken { inFlight = nil }
         return result
+    }
+
+    /// A model that echoes the `[TARGET START]`/`[TARGET END]` labels would fail the guard on
+    /// two extra "words". Dropping the literal labels is a normalization, not a loosening: the
+    /// guard still compares every remaining word with the target.
+    private static func dropEchoedLabels(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "[TARGET START]", with: "").replacingOccurrences(of: "[TARGET END]", with: "")
     }
 
     /// Raw model output -> the SSML we will speak, or nil when it must be rejected

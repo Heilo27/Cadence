@@ -135,12 +135,15 @@ final class ProsodyPassCoordinator {
             try EPUBParser.parse(url: url)
         }).value else { return true }
 
-        // Flatten all chapter sentences.
-        var sentences: [String] = []
+        // Flatten all chapter sentences, each with its context. Contexts are built per CHAPTER
+        // (quote state and neighbours never cross a chapter) by the same ProsodyContext.build
+        // the playback engine uses, so both paths prompt the model identically.
+        var sentences: [(text: String, context: ProsodyContext)] = []
         for chapter in doc.chapters {
             let ss = SentenceChunker.sentences(text: chapter.plainText,
                                                tokens: chapter.words, from: 0)
-            sentences.append(contentsOf: ss.map(\.text))
+            let contexts = ProsodyContext.build(ss)
+            sentences.append(contentsOf: zip(ss, contexts).map { ($0.text, $1) })
         }
         guard !sentences.isEmpty else { markDone(book.id); return true }
 
@@ -150,7 +153,7 @@ final class ProsodyPassCoordinator {
         var consecutiveFailures = 0
         let total = sentences.count
 
-        for sentence in sentences {
+        for (sentence, context) in sentences {
             // Yield to a book being actively read. If it's queued, hand the pass
             // over to it now: waiting for this book to finish first left the open
             // book unbaked for hours. If it's already baked, pause here so
@@ -165,7 +168,7 @@ final class ProsodyPassCoordinator {
             if await store.contains(sentence) {
                 completed += 1
             } else {
-                let baked = await baker.bake(sentence, store: store)
+                let baked = await baker.bake(sentence, store: store, context: context)
                 completed += 1
                 if baked.failed {
                     failures += 1

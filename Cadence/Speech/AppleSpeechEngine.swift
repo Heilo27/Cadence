@@ -52,6 +52,8 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     private let lookAhead = 4
 
     private var sentences: [Sentence] = []
+    /// One per entry of `sentences`: neighbours + narration/dialogue kind for the model prompt.
+    private var prosodyContexts: [ProsodyContext] = []
     private var chapterText: String = ""
     private var produceCursor = 0          // next sentence to enrich+enqueue
     private var currentGender: VoiceGender = .female
@@ -100,7 +102,12 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
         }
         Log.speech.notice("PICKED voice=\(picked.name, privacy: .public) quality=\(picked.quality.rank) id=\(picked.identifier, privacy: .public)")
 
-        sentences = SentenceChunker.sentences(text: text, tokens: tokens, from: startTokenIndex)
+        // Context for the model always comes from the WHOLE chapter, even on a mid-chapter
+        // start, so the first spoken sentence still knows what came before it.
+        let whole = SentenceChunker.sentences(text: text, tokens: tokens, from: 0)
+        sentences = startTokenIndex == 0
+            ? whole : SentenceChunker.sentences(text: text, tokens: tokens, from: startTokenIndex)
+        prosodyContexts = ProsodyContext.contexts(for: sentences, within: whole)
         guard !sentences.isEmpty else { onFinishChapter?(); return }
         produceCursor = 0
         runID += 1
@@ -151,7 +158,8 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
                 // starve and stutter, and we never cancel an in-flight model call.
                 // (Scene-break dinkus lines carry no word tokens, so SentenceChunker
                 // never emits them — silent by construction, never spoken aloud.)
-                let ssml = enricher?.enrichSentenceNonBlocking(sentence.text).text
+                let context = index < prosodyContexts.count ? prosodyContexts[index] : .standalone
+                let ssml = enricher?.enrichSentenceNonBlocking(sentence.text, context: context).text
                     ?? ProsodyEnricher.wrap(sentence.text)
                 enqueue(ssml: ssml, baseTokenIndex: sentence.firstTokenIndex, isLast: isLast,
                         boundary: sentence.pauseAfter)

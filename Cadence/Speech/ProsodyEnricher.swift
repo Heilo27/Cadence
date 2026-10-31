@@ -55,8 +55,8 @@ final class ProsodyEnricher {
     /// short model call, verified by `ProsodyGuard`, cached in memory and on disk.
     /// On any failure or when disabled, returns the plain sentence wrapped in
     /// `<speak>` so the caller can uniformly build an SSML utterance.
-    func enrichSentence(_ sentence: String) async -> EnrichedText {
-        let base = await enrichSentenceRaw(sentence)
+    func enrichSentence(_ sentence: String, context: ProsodyContext = .standalone) async -> EnrichedText {
+        let base = await enrichSentenceRaw(sentence, context: context)
         return applyLexiconIfNeeded(to: base, sentence: sentence)
     }
 
@@ -69,13 +69,13 @@ final class ProsodyEnricher {
     /// we never block the audio queue on the on-device model, and we never cancel
     /// an in-flight model call (cancellation was corrupting it — CancellationError
     /// / unsafeForcedSync — and causing play/pause stutter).
-    func enrichSentenceNonBlocking(_ sentence: String) -> EnrichedText {
+    func enrichSentenceNonBlocking(_ sentence: String, context: ProsodyContext = .standalone) -> EnrichedText {
         if mode == .foundationModel, let cached = cache[sentence] {
             return applyLexiconIfNeeded(to: cached, sentence: sentence)
         }
         // Not ready → warm it in the background for next time, speak plain now.
         if mode == .foundationModel, isModelAvailable, cache[sentence] == nil {
-            Task { [weak self] in _ = await self?.enrichSentenceRaw(sentence) }
+            Task { [weak self] in _ = await self?.enrichSentenceRaw(sentence, context: context) }
         }
         let plain = EnrichedText(text: Self.wrap(sentence), wasEnriched: false)
         return applyLexiconIfNeeded(to: plain, sentence: sentence)
@@ -91,13 +91,13 @@ final class ProsodyEnricher {
     }
 
     /// Enrich (or passthrough), cached, WITHOUT lexicon substitution.
-    private func enrichSentenceRaw(_ sentence: String) async -> EnrichedText {
+    private func enrichSentenceRaw(_ sentence: String, context: ProsodyContext) async -> EnrichedText {
         if let cached = cache[sentence] { return cached }
         guard mode == .foundationModel else {
             return EnrichedText(text: Self.wrap(sentence), wasEnriched: false)
         }
         // The shared baker handles cache-check → model → ProsodyGuard → store.
-        let baked = await baker.bake(sentence, store: store)
+        let baked = await baker.bake(sentence, store: store, context: context)
         let result = EnrichedText(text: baked.ssml, wasEnriched: baked.enriched)
         // A generation FAILURE is plain for this time only. Pinning it here would turn a
         // transient error into a permanent "speaks plain" for the rest of the session.
