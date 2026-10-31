@@ -5,11 +5,12 @@ import AVFoundation
 /// Diagnostics for the speech path. These run without UI automation and pinpoint
 /// where TTS breaks: voice resolution, rate mapping, and the Apple engine's
 /// ability to actually produce an utterance on this platform.
+@Suite(.serialized)
 @MainActor
 struct SpeechDiagnosticsTests {
 
     @Test func systemHasEnglishVoices() {
-        let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("en") }
+        let voices = SpeechTuning.allVoices().filter { $0.language.hasPrefix("en") }
         // If this fails, the platform (e.g. a bare simulator) has NO voices and
         // the Apple engine can't speak — that's an environment problem, not ours.
         #expect(!voices.isEmpty, "No English AVSpeech voices installed on this platform")

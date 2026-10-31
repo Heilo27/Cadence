@@ -11,6 +11,8 @@ enum SampleBookSeeder {
     @MainActor
     static func seedIfNeeded(importer: BookImporter, context: ModelContext) async {
         #if DEBUG
+        // The test host must not import books: they feed the background prosody pass.
+        guard !AppEnvironment.isRunningTests else { return }
         guard !UserDefaults.standard.bool(forKey: seededKey) else { return }
 
         // Only seed an empty library — never clobber real books the tester added.

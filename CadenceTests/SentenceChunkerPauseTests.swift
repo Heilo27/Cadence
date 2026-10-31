@@ -77,6 +77,7 @@ struct SentenceChunkerPauseTests {
     }
 }
 
+@Suite(.serialized)
 struct SpeechTuningTests {
 
     @Test func utteranceCarriesBoundaryDelay() {

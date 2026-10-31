@@ -45,6 +45,12 @@ enum EPUBParser {
             ?? XMLScan.elementText(in: opfData, element: "creator")
             ?? "Unknown Author"
 
+        // A blank <dc:language/> means "no language", the same as no element: nil, never "".
+        // (SpeechTuning.normalizedLanguage applies the same rule to books stored before this.)
+        let language = [XMLScan.elementText(in: opfData, element: "dc:language"),
+                        XMLScan.elementText(in: opfData, element: "language")]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
         // 3. Manifest: id → href, and locate cover image
         let manifest = XMLScan.manifestItems(in: opfData)  // id -> (href, mediaType)
         let spineIDs = XMLScan.spineItemRefs(in: opfData)  // ordered idrefs
@@ -69,7 +75,8 @@ enum EPUBParser {
         // 5. Cover image (best effort)
         let coverData = findCover(zip: zip, opfData: opfData, opfDir: opfDir, manifest: manifest)
 
-        return EPUBDocument(title: title, author: author, chapters: chapters, coverImageData: coverData)
+        return EPUBDocument(title: title, author: author, chapters: chapters, coverImageData: coverData,
+                            language: language)
     }
 
     private static func resolve(_ href: String, relativeTo dir: String) -> String {

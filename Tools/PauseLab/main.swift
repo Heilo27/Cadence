@@ -143,6 +143,7 @@ func run() async {
     var prevPost = 0.0
     var generated = 0
 
+    let contexts = ProsodyContext.build(sentences)
     for (idx, s) in sentences.enumerated() {
         let tok0 = tokens[s.firstTokenIndex]
         let startOff = chapter.utf16.distance(from: chapter.utf16.startIndex, to: tok0.range.lowerBound)
@@ -157,7 +158,7 @@ func run() async {
         if o.mode != "plain" {
             if let cached = rawCache[s.text] { raw = cached }
             else if o.mode == "fm" {
-                raw = await ProsodyBaker.shared.generate(s.text) ?? ""
+                raw = await ProsodyBaker.shared.generate(s.text, context: contexts[idx]) ?? ""
                 rawCache[s.text] = raw
                 generated += 1
             }
