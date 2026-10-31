@@ -23,17 +23,31 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
         let strippedText: String     // the spoken (tag-free) text
         let localTokens: [WordToken] // tokens of strippedText, local indices
         let isLast: Bool
-        init(baseTokenIndex: Int, strippedText: String, isLast: Bool) {
+        /// Maps each SPOKEN word-token index to a SOURCE word-token offset. Identity
+        /// (`[0,1,2,…]`) for normal sentences; when a pronunciation respelling
+        /// expands one written word into several spoken words, all of them map back
+        /// to that one source offset so the on-screen highlight stays on the word.
+        let remap: [Int]
+        init(baseTokenIndex: Int, strippedText: String, isLast: Bool, remap: [Int]? = nil) {
             self.baseTokenIndex = baseTokenIndex
             self.strippedText = strippedText
-            self.localTokens = Tokenizer.tokenize(strippedText)
+            let toks = Tokenizer.tokenize(strippedText)
+            self.localTokens = toks
             self.isLast = isLast
+            self.remap = remap ?? Array(0..<toks.count)
         }
     }
     private var contexts: [ObjectIdentifier: UtteranceContext] = [:]
 
     /// The prosody enricher (set by the session). When nil, everything is spoken plain.
     var enricher: ProsodyEnricher?
+
+    /// A snapshot of the user's pronunciation corrections (set by the session when
+    /// a book is opened). AVSpeech ignores SSML `<sub>`/`<phoneme>`, so corrections
+    /// are applied by substituting the respelling into the spoken text — see
+    /// `fillBuffer`. A plain-value snapshot keeps the synchronous producer off the
+    /// `@MainActor` lexicon.
+    var pronunciationEntries: [PronunciationLexicon.Entry]?
     /// How many sentences to keep queued ahead of the one being spoken.
     private let lookAhead = 4
 
@@ -118,13 +132,30 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
             let sentence = sentences[index]
             let isLast = (index == sentences.count - 1)
 
-            // Non-blocking: use enriched SSML if it's already cached, else speak
-            // the plain sentence NOW and warm the cache in the background. We never
-            // block the queue on the on-device model, so playback can't starve and
-            // stutter, and we never cancel an in-flight model call.
-            let ssml = enricher?.enrichSentenceNonBlocking(sentence.text).text
-                ?? ProsodyEnricher.wrap(sentence.text)
-            enqueue(ssml: ssml, baseTokenIndex: sentence.firstTokenIndex, isLast: isLast)
+            // Pronunciation corrections win over prosody on the (rare) sentences
+            // that contain a corrected word: AVSpeech ignores SSML <sub>/<phoneme>,
+            // so the ONLY way to change how a word sounds is to substitute the
+            // respelling directly into the spoken text. We speak that plain
+            // (skipping prosody for this sentence) and carry a token remap so the
+            // highlight still lands on the written word.
+            if let entries = pronunciationEntries, !entries.isEmpty,
+               case let sub = PronunciationLexicon.substituteForSpeech(entries: entries, sentence: sentence.text),
+               sub.text != sentence.text {
+                enqueue(ssml: ProsodyEnricher.wrap(sub.text),
+                        baseTokenIndex: sentence.firstTokenIndex, isLast: isLast,
+                        boundary: sentence.pauseAfter, remap: sub.remap)
+            } else {
+                // Non-blocking: use enriched SSML if it's already cached, else speak
+                // the plain sentence NOW and warm the cache in the background. We
+                // never block the queue on the on-device model, so playback can't
+                // starve and stutter, and we never cancel an in-flight model call.
+                // (Scene-break dinkus lines carry no word tokens, so SentenceChunker
+                // never emits them — silent by construction, never spoken aloud.)
+                let ssml = enricher?.enrichSentenceNonBlocking(sentence.text).text
+                    ?? ProsodyEnricher.wrap(sentence.text)
+                enqueue(ssml: ssml, baseTokenIndex: sentence.firstTokenIndex, isLast: isLast,
+                        boundary: sentence.pauseAfter)
+            }
             produceCursor += 1
         }
     }
@@ -132,23 +163,15 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     /// Count of sentences that have finished speaking, tracked via didFinish.
     private var spokenCount = 0
 
-    private func enqueue(ssml: String, baseTokenIndex: Int, isLast: Bool) {
-        let utterance: AVSpeechUtterance
-        if let u = AVSpeechUtterance(ssmlRepresentation: ssml) {
-            utterance = u
-        } else {
-            // Malformed SSML → fall back to the stripped plain text for this sentence.
-            let plain = ssml.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-            utterance = AVSpeechUtterance(string: plain)
-        }
-        utterance.voice = Self.resolveVoice(for: currentGender)
-        utterance.rate = Self.mapRate(baseRate)
-        utterance.pitchMultiplier = currentGender == .male ? 0.94 : 1.03
-        utterance.postUtteranceDelay = 0.0
+    private func enqueue(ssml: String, baseTokenIndex: Int, isLast: Bool,
+                         boundary: PauseShaper.Boundary, remap: [Int]? = nil) {
+        // The pause after this sentence is its post-utterance delay (PauseShaper.Boundary).
+        let utterance = SpeechTuning.makeUtterance(ssml: ssml, gender: currentGender,
+                                                   rateMultiplier: baseRate, boundary: boundary)
 
         let stripped = utterance.speechString
         contexts[ObjectIdentifier(utterance)] = UtteranceContext(
-            baseTokenIndex: baseTokenIndex, strippedText: stripped, isLast: isLast)
+            baseTokenIndex: baseTokenIndex, strippedText: stripped, isLast: isLast, remap: remap)
         synth.speak(utterance)
     }
 
@@ -222,55 +245,12 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
         return "\(voices.count) en voices: \(byQuality.joined(separator: ", "))"
     }
 
-    /// Pick the best-sounding installed voice. QUALITY WINS over gender: a premium
-    /// neural voice of either gender beats a compact voice of the requested gender,
-    /// because naturalness is the whole point. Within the same quality tier we then
-    /// prefer the requested gender.
+    /// Voice choice and rate mapping live in `SpeechTuning` (single home, shared
+    /// with the PauseLab harness); these forward so callers and tests are unchanged.
     static func resolveVoice(for gender: VoiceGender) -> AVSpeechSynthesisVoice? {
-        let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("en") }
-        guard !voices.isEmpty else { return AVSpeechSynthesisVoice(language: "en-US") }
-        let wanted: AVSpeechSynthesisVoiceGender = gender == .male ? .male : .female
-
-        return voices.max { a, b in
-            // Primary: higher quality wins.
-            if a.quality.rank != b.quality.rank { return a.quality.rank < b.quality.rank }
-            // Tie-break: requested gender wins.
-            let aG = (a.gender == wanted) ? 1 : 0
-            let bG = (b.gender == wanted) ? 1 : 0
-            if aG != bG { return aG < bG }
-            // Final tie-break: prefer a US voice for consistency.
-            let aUS = a.language == "en-US" ? 1 : 0
-            let bUS = b.language == "en-US" ? 1 : 0
-            return aUS < bUS
-        }
+        SpeechTuning.resolveVoice(for: gender)
     }
-
-    /// Map a human speaking-rate multiplier (0.5×…3×) onto AVSpeech's rate scale.
-    ///
-    /// The old `default × multiplier` was wrong: `defaultSpeechRate` (~0.5) times
-    /// anything ≥1 lands at or above `maximumSpeechRate`, so every fast setting
-    /// clamped to the same ceiling and sounded identical. Instead we interpolate
-    /// piecewise through the REAL device range:
-    ///   0.5×…1× → min…default,   1×…3× → default…max.
-    /// This spreads the multipliers across the actual usable band so each step
-    /// audibly changes speed.
-    static func mapRate(_ multiplier: Double) -> Float {
-        let minR = Double(AVSpeechUtteranceMinimumSpeechRate)
-        let defR = Double(AVSpeechUtteranceDefaultSpeechRate)
-        let maxR = Double(AVSpeechUtteranceMaximumSpeechRate)
-        let m = max(0.5, min(3.0, multiplier))
-        let rate: Double
-        if m <= 1.0 {
-            // 0.5 → min, 1.0 → default
-            let t = (m - 0.5) / 0.5
-            rate = minR + (defR - minR) * t
-        } else {
-            // 1.0 → default, 3.0 → max
-            let t = (m - 1.0) / 2.0
-            rate = defR + (maxR - defR) * t
-        }
-        return Float(rate)
-    }
+    static func mapRate(_ multiplier: Double) -> Float { SpeechTuning.mapRate(multiplier) }
 }
 
 extension AppleSpeechEngine: AVSpeechSynthesizerDelegate {
@@ -324,17 +304,9 @@ extension AppleSpeechEngine: AVSpeechSynthesizerDelegate {
         guard let localIdx = ctx.localTokens.firstIndex(where: {
             $0.range.contains(start) || $0.range.lowerBound == start
         }) else { return nil }
-        return ctx.baseTokenIndex + localIdx
-    }
-}
-
-private extension AVSpeechSynthesisVoiceQuality {
-    var rank: Int {
-        switch self {
-        case .premium: return 3
-        case .enhanced: return 2
-        case .default: return 1
-        @unknown default: return 0
-        }
+        // Translate the spoken-token index through the remap so a respelled word
+        // (several spoken tokens) highlights the one written word it stands for.
+        let sourceOffset = (localIdx < ctx.remap.count) ? ctx.remap[localIdx] : localIdx
+        return ctx.baseTokenIndex + sourceOffset
     }
 }

@@ -52,47 +52,62 @@ struct HighlightedTextView: View {
     /// range within that text, so display preserves punctuation and the highlight
     /// still lands on the right word.
     struct Paragraph: Identifiable {
-        let id: Int            // first token id (stable, unique per paragraph)
+        let id: Int            // stable, unique per paragraph
         let text: String       // real source text of this paragraph (punctuation intact)
         let tokens: [WordToken]  // token ranges are relative to `text`
-        var firstID: Int { tokens.first?.id ?? id }
-        var lastID: Int { tokens.last?.id ?? id }
-        func contains(_ tokenID: Int) -> Bool { tokenID >= firstID && tokenID <= lastID }
+        var firstID: Int { tokens.first?.id ?? -1 }
+        var lastID: Int { tokens.last?.id ?? -1 }
+        /// A token-less paragraph (e.g. a scene-break dinkus) never holds the
+        /// highlight — `firstID` is -1, so no real token id matches.
+        func contains(_ tokenID: Int) -> Bool { !tokens.isEmpty && tokenID >= firstID && tokenID <= lastID }
     }
 
+    /// Paragraphs are TEXT-driven: split the chapter on blank-line boundaries and
+    /// render each slice whole (punctuation intact), then attach whichever word
+    /// tokens fall inside it. Two reasons this beats walking `chapter.words`:
+    ///   1. Word tokens carry only letters, so slicing at token edges clipped each
+    ///      paragraph's opening quote and closing period/quote — the "missing
+    ///      punctuation" bug. Slicing the real text keeps every mark.
+    ///   2. A scene-break line (`⁂`) isn't a "word" to the tokenizer, so a
+    ///      token-driven walk dropped it entirely. Text-driven, it survives as its
+    ///      own (token-less) paragraph and renders as a centered break.
     private var paragraphs: [Paragraph] {
-        var result: [Paragraph] = []
-        var current: [WordToken] = []
         let text = chapter.plainText
-        var paraStart: String.Index? = nil
-        var lastEnd: String.Index?
+        let tokens = chapter.words
+        var result: [Paragraph] = []
+        var tokenCursor = 0
+        var nextID = 0
 
-        func flush(upTo end: String.Index) {
-            guard !current.isEmpty, let start = paraStart else { return }
-            let slice = String(text[start..<end])
-            // Re-base each token's range into the paragraph slice.
-            let rebased = current.map { token -> WordToken in
-                let lower = text.distance(from: start, to: token.range.lowerBound)
-                let width = token.text.count
-                let sLower = slice.index(slice.startIndex, offsetBy: lower)
-                let sUpper = slice.index(sLower, offsetBy: width, limitedBy: slice.endIndex) ?? slice.endIndex
-                return WordToken(id: token.id, text: token.text, range: sLower..<sUpper)
-            }
-            result.append(Paragraph(id: current[0].id, text: slice, tokens: rebased))
-            current = []
-            paraStart = nil
-        }
+        // Walk paragraph slices delimited by runs of blank lines.
+        var searchStart = text.startIndex
+        while searchStart < text.endIndex {
+            // Find the next blank-line boundary (paragraph separator).
+            let sepRange = text.range(of: "\n\n", range: searchStart..<text.endIndex)
+            let sliceEnd = sepRange?.lowerBound ?? text.endIndex
+            let rawSlice = text[searchStart..<sliceEnd]
 
-        for token in chapter.words {
-            if let lastEnd {
-                let between = text[lastEnd..<token.range.lowerBound]
-                if between.contains("\n\n") { flush(upTo: lastEnd) }
+            if !rawSlice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let slice = String(rawSlice)
+                // Attach tokens whose range starts within this slice.
+                var paraTokens: [WordToken] = []
+                while tokenCursor < tokens.count,
+                      tokens[tokenCursor].range.lowerBound < sliceEnd {
+                    let t = tokens[tokenCursor]
+                    // Guard: token must actually begin at/after the slice start.
+                    guard t.range.lowerBound >= searchStart else { tokenCursor += 1; continue }
+                    let lower = text.distance(from: searchStart, to: t.range.lowerBound)
+                    let sLower = slice.index(slice.startIndex, offsetBy: lower, limitedBy: slice.endIndex) ?? slice.endIndex
+                    let sUpper = slice.index(sLower, offsetBy: t.text.count, limitedBy: slice.endIndex) ?? slice.endIndex
+                    paraTokens.append(WordToken(id: t.id, text: t.text, range: sLower..<sUpper))
+                    tokenCursor += 1
+                }
+                result.append(Paragraph(id: nextID, text: slice, tokens: paraTokens))
+                nextID += 1
             }
-            if paraStart == nil { paraStart = token.range.lowerBound }
-            current.append(token)
-            lastEnd = token.range.upperBound
+
+            guard let sep = sepRange else { break }
+            searchStart = sep.upperBound
         }
-        if let lastEnd { flush(upTo: lastEnd) }
         return result
     }
 
@@ -109,14 +124,24 @@ private struct ParagraphText: View {
     let onTapWord: (Int) -> Void
 
     var body: some View {
-        Text(AttributedTextBuilder.build(
-            text: paragraph.text,
-            tokens: paragraph.tokens,
-            highlightedTokenIndex: highlightedTokenIndex,
-            settings: settings
-        ))
-        .contentShape(Rectangle())
-        .onTapGesture { onTapWord(paragraph.firstID) }
+        if paragraph.text.trimmingCharacters(in: .whitespacesAndNewlines) == HTMLText.sceneBreak {
+            // A scene break: render the dinkus centered and spaced, its own beat.
+            Text(HTMLText.sceneBreak)
+                .font(.custom(settings.fontName, size: settings.fontSize * 1.1))
+                .foregroundStyle(settings.theme.ink.opacity(0.55))
+                .tracking(6)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 8)
+        } else {
+            Text(AttributedTextBuilder.build(
+                text: paragraph.text,
+                tokens: paragraph.tokens,
+                highlightedTokenIndex: highlightedTokenIndex,
+                settings: settings
+            ))
+            .contentShape(Rectangle())
+            .onTapGesture { onTapWord(paragraph.firstID) }
+        }
     }
 }
 

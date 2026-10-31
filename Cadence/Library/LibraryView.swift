@@ -72,11 +72,17 @@ private struct BookCoverCell: View {
     let book: Book
     @Environment(LibraryStore.self) private var library
 
-    /// Background prosody-bake progress for this book, if it's still preparing.
-    private var prepProgress: Double? {
-        guard library.prosodyPass.isAvailable else { return nil }
-        let p = library.prosodyPass.progress[book.id] ?? 0
-        return (p < 1.0) ? p : nil
+    /// Background prosody-bake status for this book, if it's still preparing:
+    /// a percentage while it is the book being baked, "queued" while it waits.
+    private var prepLabel: (text: String, active: Bool)? {
+        let pass = library.prosodyPass
+        guard pass.isAvailable else { return nil }
+        let p = pass.progress[book.id] ?? 0
+        guard p < 1.0 else { return nil }
+        guard pass.bakingBookID == book.id else { return ("Narration queued", false) }
+        // One decimal: a whole book is thousands of sentences, so whole percents
+        // sat at 0% for minutes and read as stuck.
+        return ("Narration \(p.formatted(.percent.precision(.fractionLength(1))))", true)
     }
 
     var body: some View {
@@ -87,10 +93,12 @@ private struct BookCoverCell: View {
                 .shadow(color: .black.opacity(0.18), radius: 6, x: 0, y: 3)
                 .overlay(alignment: .top) {
                     // "Preparing narration…" while the background pass bakes prosody.
-                    if let prep = prepProgress {
+                    if let prep = prepLabel {
                         HStack(spacing: 4) {
-                            ProgressView().controlSize(.mini).tint(.white)
-                            Text("Narration \(Int(prep * 100))%")
+                            if prep.active {
+                                ProgressView().controlSize(.mini).tint(.white)
+                            }
+                            Text(prep.text)
                                 .font(.caption2.weight(.medium))
                         }
                         .padding(.horizontal, 8).padding(.vertical, 4)

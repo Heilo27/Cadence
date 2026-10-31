@@ -8,6 +8,10 @@ import Foundation
 /// paragraph structure is faster and gives us predictable text the tokenizer and
 /// speech engine agree on.
 enum HTMLText {
+    /// The scene-break marker (dinkus) we render where an EPUB had a `* * *`
+    /// separator — often an image or a specially-classed paragraph.
+    static let sceneBreak = "⁂"
+
     static func extract(from html: String) -> String {
         var s = html
 
@@ -15,6 +19,12 @@ enum HTMLText {
         for tag in ["head", "style", "script"] {
             s = removeBlock(tag: tag, from: s)
         }
+
+        // Preserve scene breaks BEFORE we strip tags. EPUBs mark them as an image
+        // (`<img … alt="* * *"/>`), an `<hr>`, or a specially-classed empty
+        // paragraph (class contains "dinkus"/"break"/"scene"/"asterism"). Replace
+        // any of those with a standalone dinkus line so the separator survives.
+        s = replaceSceneBreaks(in: s)
 
         // Turn block-level boundaries into paragraph breaks before stripping tags.
         let blockBreaks = ["</p>", "</div>", "</h1>", "</h2>", "</h3>", "</h4>",
@@ -46,6 +56,61 @@ enum HTMLText {
             }
         }
         return nil
+    }
+
+    /// Replace scene-break constructs with a wrapped dinkus paragraph
+    /// (`\n\n⁂\n\n`) so the separator survives tag stripping and reads as its own
+    /// centered line.
+    private static func replaceSceneBreaks(in html: String) -> String {
+        var s = html
+        let marker = "\n\n\(sceneBreak)\n\n"
+
+        // 1. A paragraph whose class marks a scene break (dinkus / scene break /
+        //    asterism / section break). Class NAMES must match whole: Calibre
+        //    editions class every body paragraph "pagebreak", and a substring
+        //    match turned whole chapters into rows of ⁂. A separator with no text
+        //    (an <img> or a few asterisks) becomes the dinkus; one that holds
+        //    prose is the scene's first paragraph (Calibre's "break" class), so
+        //    the dinkus goes before it and the prose is kept.
+        s = replaceMatches(
+            of: "<p[^>]*class=\"(?:[^\"]*\\s)?(?:dinkus|asterism|scene[-_]?break|section[-_]?break|separator|break)(?:\\s[^\"]*)?\"[^>]*>(.*?)</p>",
+            in: s
+        ) { whole, inner in
+            let text = inner.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            return text.contains(where: { $0.isLetter || $0.isNumber }) ? marker + whole : marker
+        }
+
+        // 2. Horizontal rules — a classic scene divider.
+        s = s.replacingOccurrences(
+            of: "<hr[^>]*/?>",
+            with: marker,
+            options: [.regularExpression, .caseInsensitive])
+
+        // 3. A standalone break image by filename or an asterisk-y alt text.
+        s = s.replacingOccurrences(
+            of: "<img[^>]*(?:src=\"[^\"]*(?:dinkus|asterism|break|divider|separator)[^\"]*\"|alt=\"[^\"]*\\*[^\"]*\")[^>]*/?>",
+            with: marker,
+            options: [.regularExpression, .caseInsensitive])
+
+        return s
+    }
+
+    /// `replacingOccurrences` with a per-match transform: `transform` gets the
+    /// whole match and its first capture group.
+    private static func replaceMatches(of pattern: String, in s: String,
+                                       transform: (String, String) -> String) -> String {
+        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return s }
+        let ns = s as NSString
+        var out = ""
+        var last = 0
+        for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+            out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
+            let inner = m.range(at: 1).location == NSNotFound ? "" : ns.substring(with: m.range(at: 1))
+            out += transform(ns.substring(with: m.range), inner)
+            last = m.range.location + m.range.length
+        }
+        out += ns.substring(from: last)
+        return out
     }
 
     private static func removeBlock(tag: String, from s: String) -> String {

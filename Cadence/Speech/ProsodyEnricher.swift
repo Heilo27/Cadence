@@ -39,7 +39,7 @@ final class ProsodyEnricher {
     var store: ProsodyStore?
 
     /// The shared enrich→verify→store path.
-    private let baker = ProsodyBaker()
+    private let baker = ProsodyBaker.shared
 
     /// User pronunciation corrections, applied to the final SSML so mispronounced
     /// names/words read right. Set when a book is opened.

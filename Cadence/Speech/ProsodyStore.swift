@@ -21,7 +21,9 @@ actor ProsodyStore {
 
     /// Bump when the enrichment PROMPT changes, so stale SSML from an older prompt
     /// is discarded rather than replayed. v2 = conservative-breaks prompt.
-    static let promptVersion = 2
+    /// v3 = varied breath lengths (comma 150ms / semicolon 250ms / period 350ms).
+    /// v4 = no model-authored breaks (PauseShaper owns every pause); emphasis only.
+    static let promptVersion = 4
 
     init(bookID: UUID) {
         self.bookID = bookID

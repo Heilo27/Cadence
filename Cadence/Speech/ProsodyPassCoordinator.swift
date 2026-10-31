@@ -22,6 +22,11 @@ final class ProsodyPassCoordinator {
     /// library "Preparing narration…" indicator.
     private(set) var progress: [UUID: Double] = [:]
 
+    /// The book the pass is baking right now. Books are baked one at a time, so
+    /// every other queued book is waiting, not stalled; the library shows them as
+    /// queued rather than as a spinner stuck at 0%.
+    private(set) var bakingBookID: UUID?
+
     /// The book currently being read, if any. Its baking is prioritized and other
     /// books' baking pauses so the reader's audio never contends with the model.
     var activeReadingBookID: UUID? {
@@ -80,15 +85,21 @@ final class ProsodyPassCoordinator {
 
     private func run() async {
         defer { isRunning = false }
-        let baker = ProsodyBaker()
+        // The ONE shared baker — a second session would run the model concurrently
+        // with the reader's warming and trap. See ProsodyBaker.shared.
+        let baker = ProsodyBaker.shared
         while !queue.isEmpty {
             // Prefer the actively-read book so its enrichment lands first.
             let bookID = pickNext()
             guard let book = fetchBook(bookID) else {
                 queue.removeAll { $0 == bookID }; continue
             }
-            await bake(book: book, using: baker)
-            queue.removeAll { $0 == bookID }
+            bakingBookID = bookID
+            let finished = await bake(book: book, using: baker)
+            bakingBookID = nil
+            // A book preempted by the reader stays queued; its baked sentences are
+            // already in the store, so resuming it later skips them.
+            if finished { queue.removeAll { $0 == bookID } }
         }
     }
 
@@ -98,11 +109,22 @@ final class ProsodyPassCoordinator {
         return queue[0]
     }
 
-    private func bake(book: Book, using baker: ProsodyBaker) async {
+    /// Returns false when the pass yielded to a different book the reader opened
+    /// (the book stays queued), true when this book needs no further passes.
+    private func bake(book: Book, using baker: ProsodyBaker) async -> Bool {
+        // A book already marked done at this prompt version needs no work at all.
+        // Checked here as well as in `enqueue` because the parse below is the
+        // expensive part: unzipping the EPUB and re-hashing every sentence just to
+        // confirm a finished book is finished burned real battery on every launch.
+        guard !doneBookIDs.contains(book.id.uuidString) else {
+            progress[book.id] = 1.0
+            return true
+        }
+
         let url = book.storedURL
         guard let doc = try? await Task.detached(priority: .utility, operation: {
             try EPUBParser.parse(url: url)
-        }).value else { return }
+        }).value else { return true }
 
         // Flatten all chapter sentences.
         var sentences: [String] = []
@@ -111,16 +133,22 @@ final class ProsodyPassCoordinator {
                                                tokens: chapter.words, from: 0)
             sentences.append(contentsOf: ss.map(\.text))
         }
-        guard !sentences.isEmpty else { markDone(book.id); return }
+        guard !sentences.isEmpty else { markDone(book.id); return true }
 
         let store = store(for: book.id)
         var completed = 0
         let total = sentences.count
 
         for sentence in sentences {
-            // Yield to a book being actively read: pause this pass while a
-            // DIFFERENT book is on screen so playback gets the model.
+            // Yield to a book being actively read. If it's queued, hand the pass
+            // over to it now: waiting for this book to finish first left the open
+            // book unbaked for hours. If it's already baked, pause here so
+            // playback gets the model to itself.
             while let active = activeReadingBookID, active != book.id {
+                if queue.contains(active) {
+                    await store.flush()
+                    return false
+                }
                 try? await Task.sleep(for: .milliseconds(500))
             }
             if await store.contains(sentence) {
@@ -131,10 +159,18 @@ final class ProsodyPassCoordinator {
                 try? await Task.sleep(for: throttle)   // don't cook the device
             }
             progress[book.id] = Double(completed) / Double(total)
+
+            // Checkpoint periodically. A book is tens of thousands of sentences
+            // (minutes of baking), so waiting for the loop to finish before
+            // persisting anything meant any interruption — backgrounding, a
+            // relaunch, opening another book — threw away the whole book's
+            // progress and re-walked it from zero next launch.
+            if completed % 50 == 0 { await store.flush() }
         }
 
         await store.flush()
         markDone(book.id)
+        return true
     }
 
     private func markDone(_ id: UUID) {

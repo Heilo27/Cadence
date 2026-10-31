@@ -5,7 +5,7 @@ Moved from CLAUDE.md (token audit 2026-10-11).
 ## Build
 - `xcodegen generate` regenerates the project. **Do not** hand-edit `Cadence.xcodeproj`.
 - Build: `xcodebuild -project Cadence.xcodeproj -scheme Cadence -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' build`
-- Test: same with `test` against a booted sim id. 24 tests currently green.
+- Test: same with `test` against a booted sim id. 109 tests currently green (2026-10-31).
 
 ## Architecture (key seams)
 - `SpeechEngine` protocol → `AppleSpeechEngine` (default, word-boundary highlight via `willSpeakRangeOfSpeechString`) + `KokoroSpeechEngine` (HD neural, behind availability check). Reader talks only to the protocol.
@@ -21,6 +21,18 @@ Moved from CLAUDE.md (token audit 2026-10-11).
 - **Persistence:** `ProsodyStore` (actor) caches verified SSML per book at `<App Support>/Cadence/Prosody/<bookID>.json`, keyed by SHA256 of sentence text. A completed pass survives relaunch and never recomputes — the "buffer once, keep forever" half.
 - **Default ON** when `enricher.isModelAvailable` (iOS 26+ Foundation Models). Sim/unsupported → passthrough, instant plain playback.
 - **Kokoro/FluidAudio fully removed** — sources, bundled 82MB models, and the SPM dependency all deleted. App is much lighter. Apple `AVSpeechSynthesizer` (premium neural voice when installed) is the only engine.
+
+## Pause gap and soft voice (2026-10-31)
+- **Pauses come from the text, not the model.** `PauseShaper` is the one home for pause timing. The model may add emphasis only; any `<break>` it emits is dropped (an explicit break replaces the engine's own ~210 ms comma pause, which made commas worse). Commas and periods use the engine's natural pause. Semicolon/colon 330 ms, ellipsis 420 ms, and a 160 ms breath before a clause opener in a run of 14+ words are added as breaks.
+- **Between sentences:** the gap is each utterance's `postUtteranceDelay` (`PauseShaper.Boundary`): sentence ~0.55 s total, paragraph ~0.80 s, scene break ~1.20 s, none (a fragment with no terminal punctuation and no blank line) 0. The engine already ends each sentence with about 200 ms of its own silence; the delay is the target minus that.
+- **Chunker:** a title abbreviation (Mr., Dr., St.) or a lowercase continuation never ends a sentence, and a said-tag after `?`/`!` stays with its quote. Blank lines are paragraph breaks; a dinkus or rule is a scene break and is never spoken.
+- **Soft voice:** `SpeechTuning.Params.standard` sets a `<prosody pitch="-10%">` wrapper (f0 about 5% lower, slightly darker). Do not add `<prosody volume>`: it stops `speak()` delivering word callbacks (highlight dies). Loudness is the device volume.
+- **Not measured on device:** the real gap and whether `speak()` honors the pitch wrapper. Rerun `Tools/PauseLab/README.md` after any change to these.
+
+## Scene breaks and the background narration pass (2026-10-31)
+- **Scene breaks match whole class names only** (`HTMLText.replaceSceneBreaks`). Calibre editions class every body paragraph `pagebreak`; a substring match on "break" replaced whole chapters with rows of ⁂. A separator paragraph with no text becomes ⁂. A paragraph with text that carries a break class (Calibre's `break` = first paragraph of a new scene) keeps its text, with ⁂ drawn before it.
+- **The background pass yields to the open book.** If the book being read is still queued, the pass flushes the book it is baking and switches immediately. The yielded book stays queued and skips its stored sentences on resume. Previously the open book waited until the other book finished.
+- **Library badge:** only the book currently baking (`bakingBookID`) shows a spinner and a percentage, to one decimal. Other unfinished books show "Narration queued".
 
 ## Voice strategy (READ THIS FIRST — pivoted 2026-07-11)
 - **Kokoro/FluidAudio HD is RETIRED from the active path.** Its Core ML models emit NaN durations → uncatchable `Int32(NaN)` trap in FluidAudio 0.15.5 (line 74 of KokoroAneSynthesizer), reproduced on iPhone 17 Pro / iOS 27 across ALL compute presets (.default/.cpuOnly/.aneTailGpu). Confirmed distinct from FluidAudio #667. Not fixable from our side. `ReadingSession.engine` now always returns `appleEngine`; `hdVoiceAvailable` is false. Kokoro code + bundled models still in tree but dead — safe to delete later.

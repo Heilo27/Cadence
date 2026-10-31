@@ -129,6 +129,9 @@ final class ReadingSession {
         enricher.store = library.prosodyPass.store(for: book.id)
         enricher.lexicon = library.pronunciation
         appleEngine.enricher = enricher
+        // Snapshot the pronunciation corrections into the engine (AVSpeech ignores
+        // SSML <sub>, so corrections are applied as spoken-text substitution).
+        appleEngine.pronunciationEntries = library.pronunciation.entries
         // Prioritize this book in the background pass and pause other books' baking.
         library.prosodyPass.activeReadingBookID = book.id
         wireEngines()

@@ -64,6 +64,62 @@ final class PronunciationLexicon {
         return result
     }
 
+    /// Substitute matched words with their spoken respelling as PLAIN TEXT (not
+    /// SSML `<sub>`, which `AVSpeechSynthesizer` silently ignores). Returns the
+    /// rewritten sentence the synthesizer should actually speak, plus a token
+    /// remap: `remap[i]` is the SOURCE word-token offset that spoken word-token
+    /// `i` belongs to. A respelling of N words all point back to the single
+    /// source word they replaced, so word highlighting stays aligned.
+    ///
+    /// Example: source "I met Hermione." (tokens I=0, met=1, Hermione=2) with
+    /// Hermione→"her my oh nee" yields spoken "I met her my oh nee." and
+    /// remap [0,1,2,2,2,2].
+    nonisolated static func substituteForSpeech(
+        entries: [Entry], sentence: String
+    ) -> (text: String, remap: [Int]) {
+        // Build a lowercased lookup of written word → respelling. Whole-word,
+        // case-insensitive. Longer phrases first so they win over their parts.
+        let sorted = entries.sorted { $0.word.count > $1.word.count }
+        guard !sorted.isEmpty else {
+            return (sentence, identityRemap(for: sentence))
+        }
+
+        // Walk the source token-by-token, emitting either the original word or
+        // its respelling, tracking the source offset for every emitted token.
+        let sourceTokens = Tokenizer.tokenize(sentence)
+        guard !sourceTokens.isEmpty else { return (sentence, []) }
+
+        var out = ""
+        var remap: [Int] = []
+        var cursor = sentence.startIndex
+
+        for (offset, token) in sourceTokens.enumerated() {
+            // Emit the inter-token text (spaces, punctuation) verbatim.
+            out += String(sentence[cursor..<token.range.lowerBound])
+            cursor = token.range.upperBound
+
+            if let respelling = sorted.first(where: {
+                $0.word.compare(token.text, options: .caseInsensitive) == .orderedSame
+            })?.spokenAs {
+                // Replace the written word with its respelling; every respelled
+                // sub-word points back to this source offset.
+                out += respelling
+                let subCount = max(1, Tokenizer.tokenize(respelling).count)
+                remap.append(contentsOf: Array(repeating: offset, count: subCount))
+            } else {
+                out += token.text
+                remap.append(offset)
+            }
+        }
+        // Trailing text after the last token (final punctuation).
+        out += String(sentence[cursor...])
+        return (out, remap)
+    }
+
+    private nonisolated static func identityRemap(for sentence: String) -> [Int] {
+        Array(0..<Tokenizer.tokenize(sentence).count)
+    }
+
     /// True if the sentence contains any lexicon word (so callers can skip work).
     func hasMatches(in sentence: String) -> Bool {
         guard !entries.isEmpty else { return false }

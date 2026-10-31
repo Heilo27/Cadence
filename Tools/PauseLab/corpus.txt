@@ -1,0 +1,70 @@
+# PauseLab corpus. "## id | what it exercises" starts a section; blank line = paragraph break;
+# a line with only the dinkus = scene break. Public-domain prose (Austen, Dickens, Melville,
+# Carroll, Doyle, Fitzgerald) is quoted/adapted; the rest is written to hit one punctuation class each.
+
+## commas | commas joining clauses, commas in lists
+She opened the door, and the cold air rushed in, but nobody was there.
+He bought apples, pears, plums, and a small jar of honey, then walked home slowly.
+The road was long, the night was dark, and the driver, who had said nothing for an hour, finally turned around.
+
+## semicolons | semicolons, colons
+The house was quiet; the fire had burned low; the clock ticked on the mantel.
+He had only one wish: to be left alone.
+There were three rules: be kind, be early, and never lie.
+
+## dashes | em-dashes, ellipses, parentheticals
+He stopped at the gate—and then, without a word, turned back.
+She wanted to say something... but the words would not come.
+The old man (who had lived there all his life) shook his head slowly.
+It was the best of ideas, it was the worst of ideas — and nobody knew which.
+
+## dialogue | said-tags, questions, exclamations
+"And I wonder how that happened," said Mom.
+"Where are you going?" she asked.
+"Stop!" he cried. "You will fall."
+"I do not know," said Alice, "but I should like to find out."
+"Well, then," replied the Cat, "you must go on until you get there."
+
+## breath | long sentences that need a breath
+It was the best of times, it was the worst of times, it was the age of wisdom, it was the age of foolishness, it was the epoch of belief, it was the epoch of incredulity, it was the season of Light, it was the season of Darkness.
+Whenever I find myself growing grim about the mouth, whenever it is a damp, drizzly November in my soul, and whenever I find myself involuntarily pausing before coffin warehouses, then I account it high time to get to sea as soon as I can.
+In my younger and more vulnerable years my father gave me some advice that I've been turning over in my mind ever since.
+
+## austen | Austen, plain narration
+It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife.
+However little known the feelings or views of such a man may be on his first entering a neighbourhood, this truth is so well fixed in the minds of the surrounding families, that he is considered the rightful property of some one or other of their daughters.
+"My dear Mr. Bennet," said his lady to him one day, "have you heard that Netherfield Park is let at last?"
+Mr. Bennet replied that he had not.
+
+## abbrev | abbreviations, numbers
+Dr. Watson met Mr. Holmes on St. James Street at 3:30 p.m. on the 4th of March.
+Bring everything, e.g. a coat, a map, and a torch, but not the dog.
+There were 1,250 soldiers, 42 horses, and about 3.5 miles of road ahead of them in 1887.
+She paid $12.50 for the book, which was 15% more than last year.
+
+## holmes | Doyle, mixed
+To Sherlock Holmes she is always the woman. I have seldom heard him mention her under any other name.
+In his eyes she eclipses and predominates the whole of her sex. It was not that he felt any emotion akin to love for Irene Adler.
+All emotions, and that one particularly, were abhorrent to his cold, precise but admirably balanced mind.
+
+## paragraphs | paragraph break
+The rain had stopped by morning. The garden dripped and shone.
+
+Nobody in the house had slept. They sat together at the long table and waited for the post.
+
+The letter, when it came, was short.
+
+## scenes | scene breaks
+He closed the book and turned off the lamp. Outside, the street was empty.
+
+⁂
+
+Three days later the train pulled into the station. The platform was crowded with people in heavy coats.
+
+⁂
+
+By evening it had begun to snow.
+
+## gatsby | Fitzgerald, reflective
+So we beat on, boats against the current, borne back ceaselessly into the past.
+Gatsby believed in the green light, the orgastic future that year by year recedes before us. It eluded us then, but that's no matter—tomorrow we will run faster, stretch out our arms farther.
