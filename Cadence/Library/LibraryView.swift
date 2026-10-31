@@ -50,6 +50,16 @@ struct LibraryView: View {
                 Button(action: onImport) { Image(systemName: "plus") }
                     .accessibilityLabel("Add Book")
             }
+            // Offered only while narration is still being prepared. Starting it here is the
+            // explicit user action iOS requires for a continued-processing task.
+            if library.narrationTasks.canOfferPrepare {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { library.narrationTasks.startPrepare() } label: {
+                        Image(systemName: "waveform.badge.magnifyingglass")
+                    }
+                    .accessibilityLabel("Finish preparing narration in the background")
+                }
+            }
         }
         .sheet(isPresented: $showSettings) {
             LibrarySettingsView(library: library)
@@ -63,6 +73,11 @@ struct LibraryView: View {
     private func delete(_ book: Book) {
         try? FileManager.default.removeItem(at: book.storedURL)
         if let cover = book.coverURL { try? FileManager.default.removeItem(at: cover) }
+        // Tell the narration pass first: a bake in flight must stop and its cache must go, or
+        // the deleted book keeps burning model time and leaves an orphan file behind.
+        let id = book.id
+        let pass = library.prosodyPass
+        Task { await pass.remove(id) }
         context.delete(book)
         try? context.save()
     }

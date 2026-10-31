@@ -35,9 +35,18 @@ final class LibraryStore {
     let pronunciation = PronunciationLexicon()
 
     /// Background whole-library prosody pre-pass.
-    let prosodyPass = ProsodyPassCoordinator()
+    let prosodyPass: ProsodyPassCoordinator
+    /// BackgroundTasks entry points for the pass (overnight, and user-initiated).
+    let narrationTasks: ProsodyBackgroundTasks
+    /// Carries the pass across foreground/background changes.
+    let backgroundRunner: ProsodyBackgroundRunner
 
     init() {
+        let pass = ProsodyPassCoordinator()
+        let tasks = ProsodyBackgroundTasks(pass: pass)
+        prosodyPass = pass
+        narrationTasks = tasks
+        backgroundRunner = ProsodyBackgroundRunner(pass: pass, scheduleOvernight: { tasks.scheduleOvernight() })
         let d = UserDefaults.standard
         appearance = AppAppearance(rawValue: d.string(forKey: "appearance") ?? "") ?? .system
         defaultTheme = ReaderTheme(rawValue: d.string(forKey: "defaultTheme") ?? "") ?? .sepia

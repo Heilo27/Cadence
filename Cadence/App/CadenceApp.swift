@@ -12,8 +12,9 @@ struct CadenceApp: App {
     /// progress, and settings) flows through here so autosave is automatic.
     let modelContainer: ModelContainer
 
-    @State private var library = LibraryStore()
+    @State private var library: LibraryStore
     @State private var importer = BookImporter()
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         // HD Voice crash sentinel: if the last run died inside a native HD call, switch HD off.
@@ -25,6 +26,11 @@ struct CadenceApp: App {
         } catch {
             fatalError("Could not create ModelContainer: \(error)")
         }
+        // BackgroundTasks launch handlers must be registered before launch finishes, which is
+        // earlier than any view exists, so the library store is built here.
+        let library = LibraryStore()
+        library.narrationTasks.registerOvernight(container: modelContainer)
+        _library = State(initialValue: library)
     }
 
     var body: some Scene {
@@ -40,6 +46,10 @@ struct CadenceApp: App {
                 // Mail, Files, Safari — exactly like Apple Books.
                 .onOpenURL { url in
                     importer.handleIncomingURL(url, context: modelContainer.mainContext)
+                }
+                // Keep the narration pass going while backgrounded; resume it on return.
+                .onChange(of: scenePhase) { _, phase in
+                    library.backgroundRunner.scenePhaseChanged(to: phase)
                 }
         }
         .modelContainer(modelContainer)

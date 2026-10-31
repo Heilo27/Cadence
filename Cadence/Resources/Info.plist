@@ -47,6 +47,15 @@
     <key>UIBackgroundModes</key>
     <array>
         <string>audio</string>
+        <!-- Overnight narration pass (BGProcessingTask) while charging. -->
+        <string>processing</string>
+    </array>
+
+    <!-- Narration pass: user-initiated continued processing + overnight processing. -->
+    <key>BGTaskSchedulerPermittedIdentifiers</key>
+    <array>
+        <string>com.heiloprojects.cadence.narration.prepare</string>
+        <string>com.heiloprojects.cadence.narration.overnight</string>
     </array>
 
     <!-- Let other apps hand EPUBs to Cadence, and let Cadence open files in

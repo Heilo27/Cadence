@@ -18,6 +18,9 @@ actor ProsodyStore {
     private var map: [String: String]
     private var dirty = false
     private var lastFlush = Date.distantPast
+    /// Set when the book is deleted. A bake that was in flight at that moment still reports
+    /// its sentence to this store; without the flag the write would recreate the cache file.
+    private var discarded = false
 
     /// Bump when the enrichment PROMPT changes, so stale SSML from an older prompt
     /// is discarded rather than replayed. v2 = conservative-breaks prompt.
@@ -63,6 +66,7 @@ actor ProsodyStore {
     /// Record a verified SSML enrichment for a sentence. Flushed to disk at most
     /// once per second so a fast producer doesn't thrash I/O.
     func store(ssml: String, for sentence: String) {
+        guard !discarded else { return }
         map[Self.key(sentence)] = ssml
         dirty = true
         flushIfDue()
@@ -70,12 +74,31 @@ actor ProsodyStore {
 
     /// Force a write (call when a chapter/book pass completes or on teardown).
     func flush() {
-        guard dirty else { return }
+        guard dirty, !discarded else { return }
         if let data = try? JSONEncoder().encode(map) {
             try? data.write(to: fileURL, options: .atomic)
         }
         dirty = false
         lastFlush = .now
+    }
+
+    /// The book was deleted: forget everything, remove the cache file, and ignore any write
+    /// that is still on its way.
+    func discard() {
+        discarded = true
+        map = [:]
+        dirty = false
+        Self.removeCache(bookID: bookID)
+    }
+
+    /// Remove every cache file of a book (current and superseded prompt versions). For a book
+    /// deleted before its store was opened this launch.
+    nonisolated static func removeCache(bookID: UUID) {
+        let dir = URL.prosodyDirectory
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(bookID.uuidString).json"))
+        for v in 1...promptVersion {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(bookID.uuidString)-v\(v).json"))
+        }
     }
 
     private func flushIfDue() {
