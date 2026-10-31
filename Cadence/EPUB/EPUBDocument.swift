@@ -6,6 +6,8 @@ struct EPUBDocument {
     let author: String
     let chapters: [Chapter]
     let coverImageData: Data?
+    /// The book's declared language (`dc:language`, e.g. "en" or "fr-CA"), nil if absent.
+    var language: String? = nil
 }
 
 /// One spine item (roughly one chapter), reduced to clean readable text plus

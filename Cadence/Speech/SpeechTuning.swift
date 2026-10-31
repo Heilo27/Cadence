@@ -113,6 +113,73 @@ enum SpeechTuning {
         return voice(identifier: best?.identifier) ?? best
     }
 
+    // MARK: Voice lists (dialogue-voice picker)
+
+    /// The facts about a voice that ordering needs. A plain value so ordering is testable
+    /// without installed voices (`AVSpeechSynthesisVoice` cannot be constructed).
+    struct VoiceDescriptor: Equatable, Identifiable {
+        let identifier: String
+        let name: String
+        let language: String      // BCP-47, e.g. "en-US"
+        let qualityRank: Int      // AVSpeechSynthesisVoiceQuality.rank
+        var id: String { identifier }
+
+        init(identifier: String, name: String, language: String, qualityRank: Int) {
+            self.identifier = identifier
+            self.name = name
+            self.language = language
+            self.qualityRank = qualityRank
+        }
+        init(_ v: AVSpeechSynthesisVoice) {
+            self.init(identifier: v.identifier, name: v.name, language: v.language, qualityRank: v.quality.rank)
+        }
+
+        var qualityLabel: String {
+            switch qualityRank {
+            case 3: "Premium"
+            case 2: "Enhanced"
+            default: "Compact"
+            }
+        }
+    }
+
+    /// Primary language subtag, lowercased ("en-US", "en_GB" -> "en").
+    static func primaryLanguage(_ tag: String) -> String {
+        String(tag.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first ?? "")
+    }
+
+    /// Order voices for a picker: voices in the BOOK's language first (nil = English), then
+    /// everything else; within each group premium, then enhanced, then compact; ties by name,
+    /// then identifier, so the order is stable.
+    static func orderVoices(_ voices: [VoiceDescriptor], bookLanguage: String?) -> [VoiceDescriptor] {
+        let wanted = primaryLanguage(bookLanguage ?? "en")
+        return voices.sorted { a, b in
+            let aBook = primaryLanguage(a.language) == wanted
+            let bBook = primaryLanguage(b.language) == wanted
+            if aBook != bBook { return aBook }
+            if a.qualityRank != b.qualityRank { return a.qualityRank > b.qualityRank }
+            if a.name != b.name { return a.name < b.name }
+            return a.identifier < b.identifier
+        }
+    }
+
+    /// Every installed voice, ordered for `bookLanguage`.
+    static func installedVoices(bookLanguage: String?) -> [VoiceDescriptor] {
+        orderVoices(AVSpeechSynthesisVoice.speechVoices().map(VoiceDescriptor.init), bookLanguage: bookLanguage)
+    }
+
+    /// The voice for quoted dialogue: the user's pick if installed, else the best installed
+    /// voice in the book's language that differs from the narrator (nil if there is none).
+    static func resolveDialogueVoice(identifier: String?, bookLanguage: String?,
+                                     narrator: AVSpeechSynthesisVoice?) -> AVSpeechSynthesisVoice? {
+        if let chosen = voice(identifier: identifier) { return chosen }
+        let wanted = primaryLanguage(bookLanguage ?? "en")
+        let pick = installedVoices(bookLanguage: bookLanguage).first {
+            primaryLanguage($0.language) == wanted && $0.identifier != narrator?.identifier
+        }
+        return voice(identifier: pick?.identifier)
+    }
+
     /// Map a human speaking-rate multiplier (0.5x...3x) onto AVSpeech's rate scale.
     ///
     /// The old `default x multiplier` was wrong: `defaultSpeechRate` (~0.5) times

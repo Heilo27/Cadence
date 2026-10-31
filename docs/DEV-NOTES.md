@@ -5,7 +5,7 @@ Moved from CLAUDE.md (token audit 2026-10-11).
 ## Build
 - `xcodegen generate` regenerates the project. **Do not** hand-edit `Cadence.xcodeproj`.
 - Build: `xcodebuild -project Cadence.xcodeproj -scheme Cadence -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' build`
-- Test: same with `test` against a booted sim id. 109 tests currently green (2026-10-31).
+- Test: same with `test` against a booted sim id. 103 tests in 19 suites green (2026-10-31, printed summary line). That run's test host restarted once mid-run ("Restarting after unexpected exit"), so the summary merges two launches; ~160 distinct tests were started in the log. Treat the count as approximate until a clean single-launch run.
 
 ## Architecture (key seams)
 - `SpeechEngine` protocol → `AppleSpeechEngine` (default, word-boundary highlight via `willSpeakRangeOfSpeechString`) + `KokoroSpeechEngine` (HD neural, behind availability check). Reader talks only to the protocol.
@@ -38,6 +38,15 @@ Moved from CLAUDE.md (token audit 2026-10-11).
 - The cache is keyed by sentence text alone, so the same sentence in a different context reuses its first cached result. Accepted: repeated short lines ("No.") would otherwise cost a model call each and the emphasis difference is minor.
 - Known quirk (not fixed, outside scope): `SentenceChunker` starts its slice at the first WORD token, so the first sentence of a chunking loses leading punctuation. A chapter opening on a quote mark therefore scans as narration for that sentence and the quote then reads as a stray closer (ignored); it degrades to narration, never to wrong words.
 - `Tools/PauseLab` builds contexts the same way and `build.sh` compiles `QuoteScanner.swift` and `ProsodyContext.swift`.
+
+## Dialogue voice (opt-in, default OFF; 2026-10-31)
+- **Behaviour:** Reader Settings > Audio > "Different voice for dialogue". Off (the default) = playback is exactly as before; nothing below runs. On = text inside double quotes is spoken by a second voice (Automatic = best installed voice in the book's language that differs from the narrator, or a picked voice). Quote detection is `QuoteScanner` (curly and straight DOUBLE quotes only; single quotes and apostrophes are narration; state resets at paragraph and scene breaks).
+- **Where:** `DialogueSplitter` (pure) cuts a sentence into pieces; `AppleSpeechEngine.dialogueVoice` (nil = off) makes `fillBuffer` enqueue one utterance per piece. A sentence that is all narration or all dialogue stays ONE utterance (an all-dialogue one just gets the dialogue voice). Only a mixed sentence (`"Come in," she said.`) splits.
+- **Highlight and counting:** each piece's utterance has its own `baseTokenIndex = sentence.firstTokenIndex + piece.firstTokenOffset`, so `globalToken(forNSRange:in:)` still lands on the right word. `UtteranceContext.endsSentence` is false for non-final pieces; `spokenCount` (which drives the look-ahead buffer) and the sentence pause count only on the last piece. If piece token counts do not add up to the sentence's, the sentence is not split.
+- **Limits, on purpose:** split pieces are spoken plain (no per-sentence SSML emphasis; the enriched text cannot be cut at the quote marks safely); unsplit sentences keep emphasis. A partial first sentence after a mid-sentence start is never split (its leading punctuation was dropped by `SentenceChunker`, so its quote state is a guess). Sentences that use pronunciation substitution are never split.
+- **Settings:** `ReaderSettings.dialogueVoiceEnabled` (`r.dialogueVoice`, default false) and `dialogueVoiceID` (`r.dialogueVoiceID`, empty = Automatic). `ReadingSession.play()` resolves the voice via `SpeechTuning.resolveDialogueVoice`; toggling mid-play restarts from the current word. Picker order is `SpeechTuning.orderVoices`: book language first (`EPUBDocument.language`, from `dc:language`), then premium > enhanced > default, then name.
+- **Revert:** turn the toggle off (or never set `dialogueVoice` in `ReadingSession.play()`); the engine path is then identical to before.
+- **Unverified:** audio on a real device (second voice, SSML wrapper on split pieces, pause feel at the seams). Only logic is covered by tests (`DialogueVoiceTests`).
 
 ## Pause gap and soft voice (2026-10-31)
 - **Pauses come from the text, not the model.** `PauseShaper` is the one home for pause timing. The model may add emphasis only; any `<break>` it emits is dropped (an explicit break replaces the engine's own ~210 ms comma pause, which made commas worse). Commas and periods use the engine's natural pause. Semicolon/colon 330 ms, ellipsis 420 ms, and a 160 ms breath before a clause opener in a run of 14+ words are added as breaks.

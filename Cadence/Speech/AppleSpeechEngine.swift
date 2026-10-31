@@ -18,7 +18,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     private let synth = AVSpeechSynthesizer()
 
     /// Per-utterance context for range→token mapping and lifecycle callbacks.
-    private final class UtteranceContext {
+    final class UtteranceContext {
         let baseTokenIndex: Int      // global token index of this sentence's first word
         let strippedText: String     // the spoken (tag-free) text
         let localTokens: [WordToken] // tokens of strippedText, local indices
@@ -28,7 +28,12 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
         /// expands one written word into several spoken words, all of them map back
         /// to that one source offset so the on-screen highlight stays on the word.
         let remap: [Int]
-        init(baseTokenIndex: Int, strippedText: String, isLast: Bool, remap: [Int]? = nil) {
+        /// False for every piece of a split sentence except the last, so the "sentences
+        /// finished" count (which drives the look-ahead buffer) still counts SENTENCES.
+        let endsSentence: Bool
+        init(baseTokenIndex: Int, strippedText: String, isLast: Bool, remap: [Int]? = nil,
+             endsSentence: Bool = true) {
+            self.endsSentence = endsSentence
             self.baseTokenIndex = baseTokenIndex
             self.strippedText = strippedText
             let toks = Tokenizer.tokenize(strippedText)
@@ -48,12 +53,18 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     /// `fillBuffer`. A plain-value snapshot keeps the synchronous producer off the
     /// `@MainActor` lexicon.
     var pronunciationEntries: [PronunciationLexicon.Entry]?
+
+    /// The second voice for quoted dialogue. nil (the default) = OFF: every sentence is one
+    /// utterance in the narrator's voice, exactly as before. Read at `speak()` time.
+    var dialogueVoice: AVSpeechSynthesisVoice?
     /// How many sentences to keep queued ahead of the one being spoken.
     private let lookAhead = 4
 
     private var sentences: [Sentence] = []
     /// One per entry of `sentences`: neighbours + narration/dialogue kind for the model prompt.
     private var prosodyContexts: [ProsodyContext] = []
+    /// One per entry of `sentences` when `dialogueVoice` is set (nil entry = never split).
+    private var dialogueScans: [QuoteScanner.Scan?] = []
     private var chapterText: String = ""
     private var produceCursor = 0          // next sentence to enrich+enqueue
     private var currentGender: VoiceGender = .female
@@ -108,6 +119,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
         sentences = startTokenIndex == 0
             ? whole : SentenceChunker.sentences(text: text, tokens: tokens, from: startTokenIndex)
         prosodyContexts = ProsodyContext.contexts(for: sentences, within: whole)
+        dialogueScans = dialogueVoice == nil ? [] : DialogueSplitter.scans(for: sentences, within: whole)
         guard !sentences.isEmpty else { onFinishChapter?(); return }
         produceCursor = 0
         runID += 1
@@ -148,9 +160,25 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
             if let entries = pronunciationEntries, !entries.isEmpty,
                case let sub = PronunciationLexicon.substituteForSpeech(entries: entries, sentence: sentence.text),
                sub.text != sentence.text {
+                // (Never split: the remap is keyed to the whole sentence.)
+                let voice = dialogueVoice.flatMap { v in
+                    DialogueSplitter.unsplit(sentence, scan: scanFor(index)).isDialogue ? v : nil }
                 enqueue(ssml: ProsodyEnricher.wrap(sub.text),
                         baseTokenIndex: sentence.firstTokenIndex, isLast: isLast,
-                        boundary: sentence.pauseAfter, remap: sub.remap)
+                        boundary: sentence.pauseAfter, remap: sub.remap, voice: voice)
+            } else if let dialogueVoice,
+                      case let pieces = DialogueSplitter.pieces(for: sentence, scan: scanFor(index)),
+                      pieces.count > 1 {
+                // Mixed narration + dialogue: one utterance per piece, each in its voice.
+                // Pieces are spoken plain (the cached emphasis is for the whole sentence).
+                for piece in pieces {
+                    enqueue(ssml: ProsodyEnricher.wrap(piece.text),
+                            baseTokenIndex: sentence.firstTokenIndex + piece.firstTokenOffset,
+                            isLast: isLast && piece.endsSentence,
+                            boundary: piece.endsSentence ? sentence.pauseAfter : .none,
+                            voice: piece.isDialogue ? dialogueVoice : nil,
+                            endsSentence: piece.endsSentence)
+                }
             } else {
                 // Non-blocking: use enriched SSML if it's already cached, else speak
                 // the plain sentence NOW and warm the cache in the background. We
@@ -161,8 +189,10 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
                 let context = index < prosodyContexts.count ? prosodyContexts[index] : .standalone
                 let ssml = enricher?.enrichSentenceNonBlocking(sentence.text, context: context).text
                     ?? ProsodyEnricher.wrap(sentence.text)
+                let voice = dialogueVoice.flatMap { v in
+                    DialogueSplitter.unsplit(sentence, scan: scanFor(index)).isDialogue ? v : nil }
                 enqueue(ssml: ssml, baseTokenIndex: sentence.firstTokenIndex, isLast: isLast,
-                        boundary: sentence.pauseAfter)
+                        boundary: sentence.pauseAfter, voice: voice)
             }
             produceCursor += 1
         }
@@ -171,15 +201,22 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     /// Count of sentences that have finished speaking, tracked via didFinish.
     private var spokenCount = 0
 
+    private func scanFor(_ index: Int) -> QuoteScanner.Scan? {
+        index < dialogueScans.count ? dialogueScans[index] : nil
+    }
+
     private func enqueue(ssml: String, baseTokenIndex: Int, isLast: Bool,
-                         boundary: PauseShaper.Boundary, remap: [Int]? = nil) {
+                         boundary: PauseShaper.Boundary, remap: [Int]? = nil,
+                         voice: AVSpeechSynthesisVoice? = nil, endsSentence: Bool = true) {
         // The pause after this sentence is its post-utterance delay (PauseShaper.Boundary).
         let utterance = SpeechTuning.makeUtterance(ssml: ssml, gender: currentGender,
-                                                   rateMultiplier: baseRate, boundary: boundary)
+                                                   rateMultiplier: baseRate, boundary: boundary,
+                                                   voice: voice)
 
         let stripped = utterance.speechString
         contexts[ObjectIdentifier(utterance)] = UtteranceContext(
-            baseTokenIndex: baseTokenIndex, strippedText: stripped, isLast: isLast, remap: remap)
+            baseTokenIndex: baseTokenIndex, strippedText: stripped, isLast: isLast, remap: remap,
+            endsSentence: endsSentence)
         synth.speak(utterance)
     }
 
@@ -197,6 +234,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
         runID += 1                       // invalidate any in-flight producer
         paused = false
         sentences = []
+        dialogueScans = []
         contexts.removeAll()
         spokenCount = 0
         produceCursor = 0
@@ -292,7 +330,7 @@ extension AppleSpeechEngine: AVSpeechSynthesizerDelegate {
         let key = ObjectIdentifier(utterance)
         Task { @MainActor in
             let ctx = self.contexts.removeValue(forKey: key)
-            self.spokenCount += 1
+            if ctx?.endsSentence ?? true { self.spokenCount += 1 }
             // Don't refill the buffer while paused — otherwise a queued utterance
             // finishing mid-pause would enqueue more and playback rolls on.
             if !self.paused {
@@ -306,7 +344,7 @@ extension AppleSpeechEngine: AVSpeechSynthesizerDelegate {
     /// the sentence's base offset. Ranges from an SSML utterance are reported
     /// against the stripped text, which is exactly what `ctx.strippedText`/
     /// `ctx.localTokens` are tokenized from.
-    private static func globalToken(forNSRange range: NSRange, in ctx: UtteranceContext) -> Int? {
+    static func globalToken(forNSRange range: NSRange, in ctx: UtteranceContext) -> Int? {
         guard let swiftRange = Range(range, in: ctx.strippedText) else { return nil }
         let start = swiftRange.lowerBound
         guard let localIdx = ctx.localTokens.firstIndex(where: {

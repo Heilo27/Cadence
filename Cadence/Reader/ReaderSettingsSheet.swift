@@ -92,6 +92,18 @@ struct ReaderSettingsSheet: View {
                         }
                     }
 
+                    Toggle("Different voice for dialogue", isOn: $settings.dialogueVoiceEnabled)
+                    if settings.dialogueVoiceEnabled {
+                        Picker("Dialogue voice", selection: $settings.dialogueVoiceID) {
+                            Text("Automatic").tag("")
+                            ForEach(SpeechTuning.installedVoices(bookLanguage: session.bookLanguage)) { v in
+                                Text("\(v.name) · \(v.language) · \(v.qualityLabel)").tag(v.identifier)
+                            }
+                        }
+                    }
+                    Text("Reads quoted speech in a second voice. Double quotes only; the highlight follows as usual.")
+                        .font(.caption).foregroundStyle(.secondary)
+
                     if session.naturalReadingAvailable {
                         Toggle("Natural Reading", isOn: Binding(
                             get: { session.naturalReadingEnabled },
@@ -101,6 +113,8 @@ struct ReaderSettingsSheet: View {
                     }
                 }
             }
+            .onChange(of: settings.dialogueVoiceEnabled) { session.dialogueVoiceSettingChanged() }
+            .onChange(of: settings.dialogueVoiceID) { session.dialogueVoiceSettingChanged() }
             .navigationTitle("Reading")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

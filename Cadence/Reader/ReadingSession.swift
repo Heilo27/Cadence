@@ -242,6 +242,11 @@ final class ReadingSession {
         // never sit between the tap and the first word. When enabled, enrichment
         // is applied to upcoming text in the background — it never blocks here.
         pendingText = chapter.plainText
+        appleEngine.dialogueVoice = DialogueVoicePreference.isEnabled
+            ? SpeechTuning.resolveDialogueVoice(
+                identifier: DialogueVoicePreference.identifier, bookLanguage: bookLanguage,
+                narrator: SpeechTuning.resolveVoice(for: voiceGender))
+            : nil
         engine.speak(text: chapter.plainText, tokens: chapter.words,
                      from: startToken, rate: speechRate, gender: voiceGender)
         nowPlaying.refresh()
@@ -295,6 +300,14 @@ final class ReadingSession {
         } else {
             engine.stop()   // drop stale buffered audio queued at the old rate
         }
+    }
+
+    /// The book's declared language, for ordering the voice picker and picking the dialogue voice.
+    var bookLanguage: String? { document?.language }
+
+    /// The dialogue-voice setting changed: apply it now if playing (restart from the current word).
+    func dialogueVoiceSettingChanged() {
+        if isPlaying { engine.stop(); play() }
     }
 
     func setVoice(_ gender: VoiceGender) {
