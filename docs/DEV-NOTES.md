@@ -5,7 +5,7 @@ Moved from CLAUDE.md (token audit 2026-10-11).
 ## Build
 - `xcodegen generate` regenerates the project. **Do not** hand-edit `Cadence.xcodeproj`.
 - Build: `xcodebuild -project Cadence.xcodeproj -scheme Cadence -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' build`
-- Test: same with `test` against a booted sim id. 103 tests in 19 suites green (2026-10-31, printed summary line). That run's test host restarted once mid-run ("Restarting after unexpected exit"), so the summary merges two launches; ~160 distinct tests were started in the log. Treat the count as approximate until a clean single-launch run.
+- Test: same with `test` against a booted sim id. 281 tests in 37 suites green (2026-10-31, single launch, no host restart; Swift Testing summary line). XCTest reports `Executed 0 tests` because the suite is Swift Testing.
 
 ## Architecture (key seams)
 - `SpeechEngine` protocol → `AppleSpeechEngine` (default, word-boundary highlight via `willSpeakRangeOfSpeechString`) + `PocketSpeechEngine` (opt-in HD, default OFF; see HD Voice). Reader talks only to the protocol.
