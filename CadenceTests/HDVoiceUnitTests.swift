@@ -189,18 +189,14 @@ struct WordTimingAlignerTests {
     }
 
     /// Recognizers can emit overlapping words. Starts must still never go backwards or the
-    /// highlight would jump. Known defect: gap fill starts at the previous anchor's END,
-    /// which can exceed the next anchor's START.
+    /// highlight would jump, and no span may have a negative duration.
     @Test func overlappingRecognizedWordsKeepStartsMonotonic() {
         let toks = tokens(["alpha", "zzzz", "charlie"])
         let heard = [rw("alpha", 0, 2), rw("charlie", 1, 3)]
         let spans = WordTimingAligner.align(tokens: toks, recognized: heard, duration: 3)!
         #expect(spans.count == 3)
-        // Confirmed defect (Minor): the unmatched middle token starts at 2.0 (alpha's end),
-        // after charlie's start of 1.0. Remove withKnownIssue once WordTimingAligner is fixed.
-        withKnownIssue("gap fill starts at previous anchor end, can exceed next anchor start") {
-            for i in 1..<spans.count { #expect(spans[i].start >= spans[i - 1].start) }
-        }
+        for i in 1..<spans.count { #expect(spans[i].start >= spans[i - 1].start) }
+        for span in spans { #expect(span.end >= span.start) }
     }
 
     @Test func proportionalCoversDurationMonotonically() {

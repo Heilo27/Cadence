@@ -79,9 +79,13 @@ enum WordTimingAligner {
             if spans[i] != nil { i += 1; continue }
             var j = i
             while j < tokens.count, spans[j] == nil { j += 1 }
-            let gapStart = i > 0 ? (spans[i - 1]?.end ?? 0) : 0
-            let gapEnd = j < tokens.count ? (spans[j]?.start ?? duration) : duration
-            let filled = distribute(Array(tokens[i..<j]), from: gapStart, to: max(gapEnd, gapStart))
+            // Overlapping recognized words can put the previous anchor's end after the
+            // next anchor's start. Clamp the gap into [previous start, next start] so
+            // starts never go backwards and durations never go negative.
+            let prevStart = i > 0 ? (spans[i - 1]?.start ?? 0) : 0
+            let gapEnd = max(j < tokens.count ? (spans[j]?.start ?? duration) : duration, prevStart)
+            let gapStart = min(max(i > 0 ? (spans[i - 1]?.end ?? 0) : 0, prevStart), gapEnd)
+            let filled = distribute(Array(tokens[i..<j]), from: gapStart, to: gapEnd)
             for (k, span) in filled.enumerated() { spans[i + k] = span }
             i = j
         }
