@@ -10,8 +10,8 @@ import Foundation
 struct ProsodyBakerTests {
 
     @Test func bakeFallsBackToPlainSpeakWhenModelUnavailable() async {
-        // In the test host the Foundation Model isn't available → plain wrap.
-        let baker = ProsodyBaker()
+        // No model session → plain wrap. Injected, so the test never touches FoundationModels.
+        let baker = ProsodyBaker(makeSession: { nil })
         let result = await baker.bake("Hello there, friend.", store: nil)
         #expect(result.ssml.hasPrefix("<speak>"))
         #expect(result.ssml.contains("Hello there, friend."))
@@ -25,7 +25,7 @@ struct ProsodyBakerTests {
         let ssml = "<speak>A <emphasis>pre-baked</emphasis> sentence.</speak>"
         await store.store(ssml: ssml, for: sentence)
 
-        let baker = ProsodyBaker()
+        let baker = ProsodyBaker(makeSession: { nil })
         let result = await baker.bake(sentence, store: store)
         #expect(result.enriched)               // came from the store
         #expect(result.ssml == ssml)
@@ -34,7 +34,7 @@ struct ProsodyBakerTests {
     }
 
     @Test func emptySentenceIsSafe() async {
-        let baker = ProsodyBaker()
+        let baker = ProsodyBaker(makeSession: { nil })
         let result = await baker.bake("   ", store: nil)
         #expect(result.ssml.hasPrefix("<speak>"))
         #expect(!result.enriched)
@@ -44,10 +44,12 @@ struct ProsodyBakerTests {
     /// pre-pass) baked through SEPARATE bakers, so two `LanguageModelSession`s ran
     /// the on-device model concurrently → SIGTRAP inside FoundationModels. The fix:
     /// one shared baker whose model calls are serialized. This fires many bakes
-    /// concurrently through the shared baker; it must not crash or hang and every
-    /// call must return a valid `<speak>` result.
+    /// concurrently through ONE baker (a scripted model, not `ProsodyBaker.shared`, whose
+    /// system session would call FoundationModels from the test); it must not crash or
+    /// hang and every call must return a valid `<speak>` result, one model call at a time.
     @Test func concurrentBakesThroughSharedBakerAreSafe() async {
-        let baker = ProsodyBaker.shared
+        let model = ScriptedModel([.reply("<speak>Reply.</speak>"), .fail], respondDelay: .milliseconds(5))
+        let baker = ProsodyBaker(makeSession: model.makeSession)
         // Kick off several bakes that overlap in flight, then await them all. The
         // shared baker's serialization gate must let every one complete without a
         // crash or hang (the bug ran two sessions at once and trapped).
@@ -58,6 +60,7 @@ struct ProsodyBakerTests {
         let results = await [a, b, c, d]
         #expect(results.count == 4)
         #expect(results.allSatisfy { $0.hasPrefix("<speak>") && $0.hasSuffix("</speak>") })
+        #expect(model.maxConcurrentResponds == 1)
     }
 
     @Test func enricherAndCoordinatorShareOneBaker() {

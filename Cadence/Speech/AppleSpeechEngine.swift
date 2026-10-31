@@ -277,7 +277,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     /// How many installed English voices are neural (enhanced/premium) — for the
     /// diagnostic badge, to confirm the user's download actually landed.
     static var installedNeuralVoiceCount: Int {
-        AVSpeechSynthesisVoice.speechVoices()
+        SpeechTuning.allVoices()
             .filter { $0.language.hasPrefix("en") }
             .filter { $0.quality == .premium || $0.quality == .enhanced }
             .count
@@ -286,7 +286,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     /// DEBUG: every installed English voice with its quality, so we can see what
     /// iOS actually reports vs. what we pick. Logged once and shown in the badge.
     static func installedVoicesSummary() -> String {
-        let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("en") }
+        let voices = SpeechTuning.allVoices().filter { $0.language.hasPrefix("en") }
         let byQuality = voices.map { "\($0.name)[\($0.quality.rank == 3 ? "P" : $0.quality.rank == 2 ? "E" : "C")]" }
         return "\(voices.count) en voices: \(byQuality.joined(separator: ", "))"
     }

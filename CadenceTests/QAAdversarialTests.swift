@@ -474,6 +474,7 @@ struct QAPromptVersionTests {
 
 // MARK: - Voice ordering / lookup (cb9c455, c73529c)
 
+@Suite(.serialized)
 @MainActor
 struct QAVoiceOrderingTests {
 

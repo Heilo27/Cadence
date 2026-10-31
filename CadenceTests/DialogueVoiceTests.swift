@@ -4,6 +4,7 @@ import Foundation
 
 /// Dialogue voice plumbing: splitting, token mapping across split utterances, voice ordering,
 /// and the default-off preference. (Authored with the feature; the adversarial pass is Worf's.)
+@Suite(.serialized)
 @MainActor
 struct DialogueVoiceTests {
 
@@ -100,6 +101,21 @@ struct DialogueVoiceTests {
         #expect(SpeechTuning.orderVoices(voices, bookLanguage: "en").map(\.identifier) == ["c", "e", "d", "b", "a"])
         #expect(SpeechTuning.orderVoices(voices, bookLanguage: "de_DE").map(\.identifier).first == "a")
         #expect(SpeechTuning.orderVoices(voices, bookLanguage: nil).map(\.identifier).first == "c")
+    }
+
+    /// A book whose language is blank (stored before the parser mapped it to nil) orders like a
+    /// book with no language: English first, not "nothing matches so everything is foreign".
+    @Test func orderVoicesTreatsBlankBookLanguageLikeNil() {
+        typealias V = SpeechTuning.VoiceDescriptor
+        let voices = [
+            V(identifier: "a", name: "Anna", language: "de-DE", qualityRank: 3),
+            V(identifier: "b", name: "Bob", language: "en-US", qualityRank: 1),
+            V(identifier: "c", name: "Cat", language: "en-GB", qualityRank: 3),
+        ]
+        let expected = SpeechTuning.orderVoices(voices, bookLanguage: nil).map(\.identifier)
+        #expect(expected == ["c", "b", "a"])
+        #expect(SpeechTuning.orderVoices(voices, bookLanguage: "").map(\.identifier) == expected)
+        #expect(SpeechTuning.orderVoices(voices, bookLanguage: "  \n").map(\.identifier) == expected)
     }
 
     @Test func dialogueVoiceIsOffByDefault() {

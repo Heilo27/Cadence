@@ -4,10 +4,11 @@ import AVFoundation
 
 /// Voice lookup goes through `AVSpeechSynthesisVoice(identifier:)` (iOS 26.0/26.1 regression:
 /// the language lookup returns the default voice), falling back to the automatic pick.
+@Suite(.serialized)
 @MainActor
 struct VoiceResolutionTests {
 
-    private var installed: [AVSpeechSynthesisVoice] { AVSpeechSynthesisVoice.speechVoices() }
+    private var installed: [AVSpeechSynthesisVoice] { SpeechTuning.allVoices() }
 
     @Test func identifierReturnsExactlyThatVoice() throws {
         // Choose a voice that is NOT what the automatic pick would return, so a pass can't be
