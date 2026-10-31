@@ -48,8 +48,10 @@ final class ProsodyPassCoordinator {
         set { UserDefaults.standard.set(Array(newValue), forKey: Self.doneKey) }
     }
 
-    /// Whether the background pass can run at all on this device.
-    var isAvailable: Bool { ProsodyBaker.isModelAvailable }
+    /// Whether the background pass can run at all on this device. Never under a test host:
+    /// the pass would keep the host busy over the DEBUG sample books after the tests finish,
+    /// and `xcodebuild test` would never exit (see `AppEnvironment.isRunningTests`).
+    var isAvailable: Bool { !AppEnvironment.isRunningTests && ProsodyBaker.isModelAvailable }
 
     func setContext(_ context: ModelContext) { self.context = context }
 

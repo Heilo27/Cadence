@@ -51,7 +51,8 @@ enum SpeechTuning {
     /// post-delay (`PauseShaper.Boundary.delay`), added to any `params` delay.
     static func makeUtterance(ssml: String, gender: VoiceGender, rateMultiplier: Double,
                               boundary: PauseShaper.Boundary = .sentence,
-                              params: Params? = nil) -> AVSpeechUtterance {
+                              params: Params? = nil,
+                              voice: AVSpeechSynthesisVoice? = nil) -> AVSpeechUtterance {
         let p = params ?? .standard(for: gender)
         let utterance: AVSpeechUtterance
         if let u = AVSpeechUtterance(ssmlRepresentation: voiced(ssml: ssml, params: p)) {
@@ -60,7 +61,8 @@ enum SpeechTuning {
             let plain = ssml.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
             utterance = AVSpeechUtterance(string: plain)
         }
-        utterance.voice = resolveVoice(for: gender)
+        // An explicit voice (the dialogue voice) wins; otherwise the usual best-voice pick.
+        utterance.voice = voice ?? resolveVoice(for: gender)
         utterance.rate = mapRate(rateMultiplier)
         utterance.pitchMultiplier = p.pitchMultiplier
         utterance.volume = p.volume
@@ -69,16 +71,33 @@ enum SpeechTuning {
         return utterance
     }
 
+    /// Look a voice up by its identifier. iOS 26.0/26.1 regression: `AVSpeechSynthesisVoice(language:)`
+    /// returns the DEFAULT voice for the language instead of the best one
+    /// (https://developer.apple.com/forums/thread/804648), so every voice we hand to an utterance
+    /// is fetched by identifier. nil / empty / unknown identifier -> nil.
+    static func voice(identifier: String?) -> AVSpeechSynthesisVoice? {
+        guard let identifier, !identifier.isEmpty else { return nil }
+        return AVSpeechSynthesisVoice(identifier: identifier)
+    }
+
+    /// The voice to speak with: the user's chosen voice if `identifier` names an installed one,
+    /// else the automatic premium > enhanced > default pick for `gender`.
+    static func resolveVoice(identifier: String?, gender: VoiceGender) -> AVSpeechSynthesisVoice? {
+        voice(identifier: identifier) ?? resolveVoice(for: gender)
+    }
+
     /// Pick the best-sounding installed voice. QUALITY WINS over gender: a premium
     /// neural voice of either gender beats a compact voice of the requested gender,
     /// because naturalness is the whole point. Within the same quality tier we then
     /// prefer the requested gender.
     static func resolveVoice(for gender: VoiceGender) -> AVSpeechSynthesisVoice? {
         let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("en") }
+        // Last resort only (no English voice installed at all): the language lookup is the
+        // regressed API (see `voice(identifier:)`), but there is nothing better to ask for.
         guard !voices.isEmpty else { return AVSpeechSynthesisVoice(language: "en-US") }
         let wanted: AVSpeechSynthesisVoiceGender = gender == .male ? .male : .female
 
-        return voices.max { a, b in
+        let best = voices.max { a, b in
             // Primary: higher quality wins.
             if a.quality.rank != b.quality.rank { return a.quality.rank < b.quality.rank }
             // Tie-break: requested gender wins.
@@ -90,6 +109,8 @@ enum SpeechTuning {
             let bUS = b.language == "en-US" ? 1 : 0
             return aUS < bUS
         }
+        // Hand the utterance the voice fetched BY IDENTIFIER (same voice, the reliable lookup).
+        return voice(identifier: best?.identifier) ?? best
     }
 
     /// Map a human speaking-rate multiplier (0.5x...3x) onto AVSpeech's rate scale.
