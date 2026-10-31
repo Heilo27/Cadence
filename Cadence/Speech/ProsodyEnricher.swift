@@ -38,8 +38,13 @@ final class ProsodyEnricher {
     /// relaunch and is never recomputed. Set when a book is opened.
     var store: ProsodyStore?
 
-    /// The shared enrich→verify→store path.
-    private let baker = ProsodyBaker.shared
+    /// The shared enrich→verify→store path. Production always uses `ProsodyBaker.shared`
+    /// (one serialization gate app-wide); the parameter exists so tests can inject a baker.
+    private let baker: ProsodyBaker
+
+    init(baker: ProsodyBaker = .shared) {
+        self.baker = baker
+    }
 
     /// User pronunciation corrections, applied to the final SSML so mispronounced
     /// names/words read right. Set when a book is opened.
@@ -94,7 +99,9 @@ final class ProsodyEnricher {
         // The shared baker handles cache-check → model → ProsodyGuard → store.
         let baked = await baker.bake(sentence, store: store)
         let result = EnrichedText(text: baked.ssml, wasEnriched: baked.enriched)
-        cache[sentence] = result
+        // A generation FAILURE is plain for this time only. Pinning it here would turn a
+        // transient error into a permanent "speaks plain" for the rest of the session.
+        if !baked.failed { cache[sentence] = result }
         return result
     }
 

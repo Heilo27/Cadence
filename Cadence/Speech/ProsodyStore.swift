@@ -23,7 +23,9 @@ actor ProsodyStore {
     /// is discarded rather than replayed. v2 = conservative-breaks prompt.
     /// v3 = varied breath lengths (comma 150ms / semicolon 250ms / period 350ms).
     /// v4 = no model-authored breaks (PauseShaper owns every pause); emphasis only.
-    static let promptVersion = 4
+    /// v5 = discards every v4 cache: v4 files were poisoned by the single-long-lived-session
+    /// bug (context overflow made generation fail, and the failure was cached as "speaks plain").
+    static let promptVersion = 5
 
     init(bookID: UUID) {
         self.bookID = bookID

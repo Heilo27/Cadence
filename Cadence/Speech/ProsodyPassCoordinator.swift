@@ -41,6 +41,13 @@ final class ProsodyPassCoordinator {
     /// Inter-sentence pause so sustained model calls don't overheat the device.
     private let throttle: Duration = .milliseconds(200)
 
+    /// Consecutive generation failures that abort the pass for this launch. A run of failures
+    /// means the model is down (assets missing, rate limited), not that those sentences are
+    /// bad; grinding on would burn battery to bake nothing. Failed sentences are never
+    /// cached, so the next launch retries them.
+    static let maxConsecutiveFailures = 10
+    private var modelFaulted = false
+
     /// Persisted set of book ids fully baked at the current prompt version.
     private static var doneKey: String { "prosodyBaked.v\(ProsodyStore.promptVersion)" }
     private var doneBookIDs: Set<String> {
@@ -51,7 +58,7 @@ final class ProsodyPassCoordinator {
     /// Whether the background pass can run at all on this device. Never under a test host:
     /// the pass would keep the host busy over the DEBUG sample books after the tests finish,
     /// and `xcodebuild test` would never exit (see `AppEnvironment.isRunningTests`).
-    var isAvailable: Bool { !AppEnvironment.isRunningTests && ProsodyBaker.isModelAvailable }
+    var isAvailable: Bool { !AppEnvironment.isRunningTests && !modelFaulted && ProsodyBaker.isModelAvailable }
 
     func setContext(_ context: ModelContext) { self.context = context }
 
@@ -139,6 +146,8 @@ final class ProsodyPassCoordinator {
 
         let store = store(for: book.id)
         var completed = 0
+        var failures = 0              // sentences whose generation failed (not cached; retried next launch)
+        var consecutiveFailures = 0
         let total = sentences.count
 
         for sentence in sentences {
@@ -156,11 +165,27 @@ final class ProsodyPassCoordinator {
             if await store.contains(sentence) {
                 completed += 1
             } else {
-                _ = await baker.bake(sentence, store: store)
+                let baked = await baker.bake(sentence, store: store)
                 completed += 1
+                if baked.failed {
+                    failures += 1
+                    consecutiveFailures += 1
+                    if consecutiveFailures >= Self.maxConsecutiveFailures {
+                        Log.prosody.error("prosody pass stopped: \(consecutiveFailures) consecutive generation failures")
+                        modelFaulted = true
+                        await store.flush()
+                        progress[book.id] = Double(completed - failures) / Double(total)
+                        queue.removeAll()
+                        return true
+                    }
+                } else {
+                    consecutiveFailures = 0
+                }
                 try? await Task.sleep(for: throttle)   // don't cook the device
             }
-            progress[book.id] = Double(completed) / Double(total)
+            // Failed sentences do not count as baked, so a book with unretried failures
+            // never reaches 1.0 (the library keeps showing it as in progress).
+            progress[book.id] = Double(completed - failures) / Double(total)
 
             // Checkpoint periodically. A book is tens of thousands of sentences
             // (minutes of baking), so waiting for the loop to finish before
@@ -171,7 +196,9 @@ final class ProsodyPassCoordinator {
         }
 
         await store.flush()
-        markDone(book.id)
+        // Only a book with no failed sentences is done. Otherwise it is left unmarked so the
+        // next launch re-walks it: baked sentences are skipped via the store, failed ones retry.
+        if failures == 0 { markDone(book.id) }
         return true
     }
 
