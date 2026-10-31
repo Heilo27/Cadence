@@ -30,8 +30,9 @@ final class UIApplicationBackgroundTime: BackgroundTimeProviding {
 ///   there is work (tens of seconds, not guaranteed);
 /// - the BackgroundTasks tasks in `ProsodyBackgroundTasks` (user-initiated continued
 ///   processing, and an overnight processing task).
-/// When a grant expires the pass suspends and keeps its queue; foregrounding or the next
-/// launch resumes from the per-sentence cache.
+/// When a grant expires with nothing else running the pass, it suspends and keeps its queue;
+/// foregrounding, a background task starting, or the next launch resumes from the per-sentence
+/// cache. A live background task keeps the pass going through the grant's expiry.
 @MainActor
 final class ProsodyBackgroundRunner {
     private let pass: ProsodyPassCoordinator
@@ -90,8 +91,9 @@ final class ProsodyBackgroundRunner {
     /// iOS is about to suspend the app. Runs synchronously on the main thread and must end the
     /// task before returning. With audio playing the process stays alive, so the pass carries on.
     private func expire() {
-        if !pass.isAudioPlaying {
-            pass.suspendForExpiry()
+        // Audio keeps the process alive, and a live background task is still running the pass;
+        // only with neither does the pass stop with the grant.
+        if !pass.isAudioPlaying, pass.suspendForExpiry() {
             // Best effort: the store flushes itself at most a second behind, so at worst
             // about a second of generation is lost.
             Task { [pass] in await pass.flushAll() }

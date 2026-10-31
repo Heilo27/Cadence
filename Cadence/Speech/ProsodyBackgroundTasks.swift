@@ -12,6 +12,36 @@ enum NarrationTaskID {
 /// `BGTask` is not Sendable but is only touched from the main actor after the hop.
 private struct TaskBox<T>: @unchecked Sendable { let value: T }
 
+/// What the narration code needs from a `BGProcessingTask`, so tests can stand in for the
+/// system-owned task (which cannot be created or run outside the scheduler).
+protocol NarrationTaskHandle: AnyObject {
+    var expirationHandler: (() -> Void)? { get set }
+    func setTaskCompleted(success: Bool)
+}
+
+/// The extra surface of a `BGContinuedProcessingTask`: its progress UI.
+protocol NarrationPrepareTaskHandle: NarrationTaskHandle {
+    var progress: Progress { get }
+    func updateTitle(_ title: String, subtitle: String)
+}
+
+extension BGProcessingTask: NarrationTaskHandle {}
+extension BGContinuedProcessingTask: NarrationPrepareTaskHandle {}
+
+/// One task's run. The system's `setTaskCompleted` must be called at most once, and the
+/// expiration handler (any queue) and the run loop (main actor) can both reach for it.
+@MainActor
+private final class TaskRun {
+    private(set) var expired = false
+    private var completed = false
+    func markExpired() { expired = true }
+    func complete(_ task: some NarrationTaskHandle, success: Bool) {
+        guard !completed else { return }
+        completed = true
+        task.setTaskCompleted(success: success)
+    }
+}
+
 /// The two BackgroundTasks entry points for the narration pass.
 ///
 /// - Prepare (iOS 26 `BGContinuedProcessingTask`): the user taps "Finish preparing narration"
@@ -20,14 +50,25 @@ private struct TaskBox<T>: @unchecked Sendable { let value: T }
 ///   on its own.
 /// - Overnight (`BGProcessingTask`): while the device is charging, at the system's discretion.
 ///   This is where Foundation Models is least restricted (rate limiting is not expected on power).
-/// Neither can be exercised on the simulator; both only resume the pass, which is tested.
+/// Neither can be scheduled on the simulator; their run loops are driven in tests through
+/// `NarrationTaskHandle` fakes.
+///
+/// While either runs it is a runtime owner of the pass (`ProsodyPassCoordinator.RuntimeOwner`):
+/// it lifts a suspension left by an earlier grant expiry, and the short grant's expiry no
+/// longer stops the pass under it. If the system cancels the task, the pass stops only when
+/// that leaves nothing else running it (never in the foreground).
 @MainActor
 final class ProsodyBackgroundTasks {
     private let pass: ProsodyPassCoordinator
     private var container: ModelContainer?
     private var prepareRegistered = false
+    /// How often a continued-processing task refreshes its progress UI.
+    private let progressInterval: Duration
 
-    init(pass: ProsodyPassCoordinator) { self.pass = pass }
+    init(pass: ProsodyPassCoordinator, progressInterval: Duration = .seconds(1)) {
+        self.pass = pass
+        self.progressInterval = progressInterval
+    }
 
     // MARK: Overnight processing
 
@@ -54,22 +95,32 @@ final class ProsodyBackgroundTasks {
     private func runOvernight(_ task: BGProcessingTask) async {
         guard let container else { task.setTaskCompleted(success: false); return }
         pass.setContext(container.mainContext)
+        let books = (try? container.mainContext.fetch(FetchDescriptor<Book>())) ?? []
+        await runOvernightPass(task, entries: books.map(ProsodyPassCoordinator.Entry.init))
+    }
+
+    /// The overnight task's run: the pass runs here, on this task's own runtime, until it
+    /// drains or the system takes the task back.
+    func runOvernightPass(_ task: some NarrationTaskHandle, entries: [ProsodyPassCoordinator.Entry]) async {
+        let pass = self.pass
+        let run = TaskRun()
         pass.enterBackground()
-        task.expirationHandler = { [weak self] in
-            let box = TaskBox(value: task)
+        pass.beginRuntime(.overnightTask)
+        let box = TaskBox(value: task)
+        task.expirationHandler = {
             Task { @MainActor in
-                guard let self else { return }
-                self.pass.suspendForExpiry()
-                await self.pass.flushAll()
-                box.value.setTaskCompleted(success: false)
+                run.markExpired()
+                pass.runtimeExpired(.overnightTask)
+                await pass.flushAll()
+                run.complete(box.value, success: false)
             }
         }
-        let books = (try? container.mainContext.fetch(FetchDescriptor<Book>())) ?? []
-        pass.enqueue(books)
+        pass.enqueue(entries: entries)
         await pass.waitUntilIdle()
+        pass.endRuntime(.overnightTask)
         let finished = !pass.hasPendingWork
         if !finished { scheduleOvernight() }
-        task.setTaskCompleted(success: finished)
+        run.complete(task, success: finished)
     }
 
     // MARK: User-initiated continued processing
@@ -104,22 +155,32 @@ final class ProsodyBackgroundTasks {
 
     private static let progressUnits: Int64 = 1000
 
-    private func runPrepare(_ task: BGContinuedProcessingTask) async {
+    /// The continued-processing task's run: keeps the system's progress UI current for as long
+    /// as the pass has work, on this task's own runtime.
+    func runPrepare(_ task: some NarrationPrepareTaskHandle) async {
         let pass = self.pass
+        let run = TaskRun()
+        pass.beginRuntime(.continuedTask)
         task.expirationHandler = {
-            // Suspending ends the loop below, which completes the task.
-            Task { @MainActor in pass.suspendForExpiry() }
+            // Cancelled by the user or the system. In the foreground the pass carries on; in
+            // the background it stops only if nothing else is running it. Either way the loop
+            // below ends and the task completes.
+            Task { @MainActor in
+                run.markExpired()
+                pass.runtimeExpired(.continuedTask)
+            }
         }
         task.progress.totalUnitCount = Self.progressUnits
         // The system expires a task that reports no progress, so keep it current. A suspended
         // pass (the model refused work in the background) ends the task rather than idle.
-        while pass.hasPendingWork, !pass.isSuspended {
+        while pass.hasPendingWork, !pass.isSuspended, !run.expired {
             let fraction = pass.overallProgress
             task.progress.completedUnitCount = Int64(fraction * Double(Self.progressUnits))
             task.updateTitle("Preparing narration", subtitle: "\(Int(fraction * 100))% of your library")
-            try? await Task.sleep(for: .seconds(1))
+            try? await Task.sleep(for: progressInterval)
         }
+        pass.endRuntime(.continuedTask)
         await pass.flushAll()
-        task.setTaskCompleted(success: !pass.hasPendingWork)
+        run.complete(task, success: !pass.hasPendingWork)
     }
 }

@@ -73,6 +73,11 @@ struct LibraryView: View {
     private func delete(_ book: Book) {
         try? FileManager.default.removeItem(at: book.storedURL)
         if let cover = book.coverURL { try? FileManager.default.removeItem(at: cover) }
+        // Tell the narration pass first: a bake in flight must stop and its cache must go, or
+        // the deleted book keeps burning model time and leaves an orphan file behind.
+        let id = book.id
+        let pass = library.prosodyPass
+        Task { await pass.remove(id) }
         context.delete(book)
         try? context.save()
     }

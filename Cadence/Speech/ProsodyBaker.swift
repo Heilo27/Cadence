@@ -245,8 +245,19 @@ final class ProsodyBaker {
         return nil
     }
 
+    /// Model attempts in progress, by sentence. The reader's look-ahead and the background
+    /// pass can both miss the cache for the same sentence; the second caller awaits the first
+    /// one's attempt instead of spending a second model call on it. An entry lives only while
+    /// its attempt runs, so a failed sentence is retried by the next caller, not remembered.
+    /// Keyed by sentence text alone, like the store: the same sentence in a different context
+    /// reuses the first result.
+    private var attempts: [String: (token: Int, task: Task<Generation, Never>)] = [:]
+
     /// One serialized model attempt on a fresh session, classified.
     func generateOutcome(_ sentence: String, context: ProsodyContext = .standalone) async -> Generation {
+        let key = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let running = attempts[key] { return await running.task.value }
+
         // Chain onto any in-flight generation so the model is never re-entered
         // (which would SIGTRAP). Each call waits for the prior one to finish, then
         // runs; the chain advances one at a time.
@@ -255,7 +266,9 @@ final class ProsodyBaker {
         let previous = inFlight
         let task = Task { @MainActor [weak self] () -> Generation in
             _ = await previous?.value      // wait for the prior generation to end
-            guard let self, let session = self.makeSession() else { return .failed }
+            guard let self else { return .failed }
+            defer { if self.attempts[key]?.token == myToken { self.attempts[key] = nil } }
+            guard let session = self.makeSession() else { return .failed }
             do {
                 let raw = try await session.respond(to: Self.prompt(target: sentence, context: context))
                 return .output(Self.unfence(Self.dropEchoedLabels(raw)))
@@ -268,6 +281,7 @@ final class ProsodyBaker {
             }
         }
         inFlight = task
+        attempts[key] = (myToken, task)
         let result = await task.value
         // Clear the gate only if we're still the tail of the chain.
         if myToken == chainToken { inFlight = nil }

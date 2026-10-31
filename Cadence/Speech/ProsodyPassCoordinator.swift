@@ -21,6 +21,12 @@ import OSLog
 /// never competes with HD synthesis: while the HD voice is speaking it sleeps. It can be
 /// suspended (background time expired, or the model refused work while backgrounded) and
 /// resumes from the per-sentence cache with nothing lost but the sentence in flight.
+///
+/// Who owns a run: in the background the pass lives on whatever runtime iOS has granted. The
+/// short `beginBackgroundTask` grant is the weakest; a user-tapped continued-processing task
+/// or an overnight processing task is a longer, separate grant (`RuntimeOwner`). Losing the
+/// grant only stops the pass when no task is still running it, and in the foreground nothing
+/// ever stops it.
 @MainActor
 @Observable
 final class ProsodyPassCoordinator {
@@ -91,11 +97,26 @@ final class ProsodyPassCoordinator {
         let id: UUID
         /// `lastOpenedAt`, or `addedAt` for a book never opened.
         let recency: Date
+
+        init(id: UUID, recency: Date) { self.id = id; self.recency = recency }
+        init(_ book: Book) { self.init(id: book.id, recency: book.lastOpenedAt ?? book.addedAt) }
+    }
+
+    /// A background task that is running the pass, independent of the `beginBackgroundTask`
+    /// grant (which `ProsodyBackgroundRunner` owns).
+    enum RuntimeOwner: Hashable {
+        /// The user-tapped `BGContinuedProcessingTask`.
+        case continuedTask
+        /// The charging-time `BGProcessingTask`.
+        case overnightTask
     }
 
     private var stores: [UUID: ProsodyStore] = [:]
     private var queue: [UUID] = []
     private var recency: [UUID: Date] = [:]
+    private var runtimeOwners: Set<RuntimeOwner> = []
+    /// Books deleted while their bake was in flight; the bake stops at its next check.
+    private var cancelledBooks: Set<UUID> = []
     private var isRunning = false
     private var runTask: Task<Void, Never>?
     private var context: ModelContext?
@@ -172,7 +193,7 @@ final class ProsodyPassCoordinator {
     /// Enqueue books that aren't fully baked yet. Safe to call repeatedly: every call after the
     /// library changes (import, launch) is how a new book joins the queue.
     func enqueue(_ books: [Book]) {
-        enqueue(entries: books.map { Entry(id: $0.id, recency: $0.lastOpenedAt ?? $0.addedAt) })
+        enqueue(entries: books.map(Entry.init))
     }
 
     /// `enqueue(_:)` over plain values: the part that needs no SwiftData `Book`.
@@ -222,9 +243,52 @@ final class ProsodyPassCoordinator {
         kick()
     }
 
-    /// Stop at the next sentence boundary, keeping the queue. Used when iOS says background
-    /// time is up; the sentence in flight finishes, everything baked so far is already cached.
-    func suspendForExpiry() { isSuspended = true }
+    /// The short background grant ended. Stops at the next sentence boundary, keeping the
+    /// queue (the sentence in flight finishes, everything baked so far is already cached) unless
+    /// a background task is still running the pass, in which case it carries on. Returns whether
+    /// it suspended.
+    @discardableResult
+    func suspendForExpiry() -> Bool {
+        guard runtimeOwners.isEmpty else { return false }
+        isSuspended = true
+        return true
+    }
+
+    /// A background task started running the pass. It has its own runtime, so it lifts any
+    /// suspension an earlier grant expiry left behind and starts baking.
+    func beginRuntime(_ owner: RuntimeOwner) {
+        runtimeOwners.insert(owner)
+        isSuspended = false
+        kick()
+    }
+
+    /// The task finished or was handed back. Idempotent.
+    func endRuntime(_ owner: RuntimeOwner) { runtimeOwners.remove(owner) }
+
+    /// The system is taking a task's runtime away (its expiration handler). The pass stops only
+    /// if that leaves it with no runtime at all: backgrounded, no other task, no audio. In the
+    /// foreground the app itself is the runtime, so a cancelled task must not stop the pass.
+    func runtimeExpired(_ owner: RuntimeOwner) {
+        runtimeOwners.remove(owner)
+        if isBackgrounded, runtimeOwners.isEmpty, !isAudioPlaying { isSuspended = true }
+    }
+
+    /// The book was deleted: stop baking it and drop everything kept for it (queue entry,
+    /// progress, baked-set mark, and the cache on disk). Safe whether or not it is baking now;
+    /// a sentence already in the model finishes but its result is discarded.
+    func remove(_ bookID: UUID) async {
+        queue.removeAll { $0 == bookID }
+        recency[bookID] = nil
+        progress[bookID] = nil
+        var done = doneBookIDs
+        if done.remove(bookID.uuidString) != nil { doneBookIDs = done }
+        if bakingBookID == bookID { cancelledBooks.insert(bookID) }
+        if let store = stores.removeValue(forKey: bookID) {
+            await store.discard()
+        } else {
+            ProsodyStore.removeCache(bookID: bookID)
+        }
+    }
 
     /// Wait for the current run to end (finished, suspended or faulted). Test and
     /// background-task plumbing; a no-op when nothing is running.
@@ -251,6 +315,7 @@ final class ProsodyPassCoordinator {
             bakingBookID = bookID
             let finished = await bake(bookID)
             bakingBookID = nil
+            cancelledBooks.remove(bookID)
             // A book preempted by the reader or suspended stays queued; its baked sentences are
             // already in the store, so resuming it later skips them.
             if finished { queue.removeAll { $0 == bookID } }
@@ -308,6 +373,8 @@ final class ProsodyPassCoordinator {
     func bakeSentences(bookID: UUID, sentences: [(text: String, context: ProsodyContext)],
                        positions: [ReadingPosition]? = nil,
                        using baker: ProsodyBaker) async -> Bool {
+        // Deleted while its sentences were loading: nothing to bake, nothing to record.
+        guard !cancelledBooks.contains(bookID) else { return true }
         guard !sentences.isEmpty else { markDone(bookID); return true }
 
         let store = store(for: bookID)
@@ -328,6 +395,7 @@ final class ProsodyPassCoordinator {
             // left the open book unbaked for hours); sleep while the HD voice is speaking so
             // audio gets the device to itself.
             while true {
+                if cancelledBooks.contains(bookID) { return true }
                 if isSuspended { await store.flush(); return false }
                 if let active = activeReadingBookID, active != bookID, queue.contains(active) {
                     await store.flush()
@@ -352,6 +420,9 @@ final class ProsodyPassCoordinator {
                 let interval = Log.prosodySignposter.beginInterval("bakeSentence")
                 let baked = await baker.bake(sentence, store: store, context: context)
                 Log.prosodySignposter.endInterval("bakeSentence", interval)
+                // Deleted during the model call: the store already ignores the late write; don't
+                // resurrect the book's progress entry either.
+                if cancelledBooks.contains(bookID) { return true }
                 completed += 1
                 if !baked.failed { recordTiming(since: began) }
                 if baked.failed {
@@ -390,6 +461,7 @@ final class ProsodyPassCoordinator {
             if completed % 50 == 0 { await store.flush() }
         }
 
+        if cancelledBooks.contains(bookID) { return true }
         await store.flush()
         // Only a book with no failed sentences is done. Otherwise it is left unmarked so the
         // next launch re-walks it: baked sentences are skipped via the store, failed ones retry.
