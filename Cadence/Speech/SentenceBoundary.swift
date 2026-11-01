@@ -101,9 +101,10 @@ enum SentenceBoundary {
     /// Whitespace positions inside `text` where Apple's `.bySentences` kept two
     /// sentences together but the first ends in an initial-shaped period followed by
     /// a sentence starter ("So did I. He left.", "Plan B. He left."), or in an abbreviation
-    /// that ends a sentence before a capital ("John Smith Jr. He left."), or in any word whose period
-    /// is not an abbreviation's and is followed by a digit ("He said no. 4 men left."). Each index is
-    /// where the next sentence begins.
+    /// that ends a sentence before a capital ("John Smith Jr. He left."), or in lowercase "no."
+    /// before a digit ("He said no. 4 men left."). A period before a digit is otherwise never a
+    /// sentence end here ("On Oct. 4", "ca. 1850"); the single exception trades "house no. 4"
+    /// (wrongly cut) for the answer "no." (rightly cut). Each index is where the next sentence begins.
     static func missedSplitPoints(in text: String) -> [String.Index] {
         var points: [String.Index] = []
         var i = text.startIndex
@@ -124,9 +125,10 @@ enum SentenceBoundary {
                     if startsSentence,
                        isInitial(body) || isDottedAcronym(body) || continueBeforeLowercase.contains(body.lowercased()) {
                         points.append(k)
-                    } else if startsWithDigit(next) {
-                        // An ordinary word's period before a digit ("He said no. 4 men left.") ends the
-                        // sentence, as the aligner's pause already says; Apple does not split before a digit.
+                    } else if body == "no", startsWithDigit(next) {
+                        // Lowercase "no." before a digit is the answer, not the abbreviation ("He said no.
+                        // 4 men left."); capital "No. 4" is excluded by `isAbbreviationPeriod`. Apple does
+                        // not split before a digit.
                         points.append(k)
                     }
                 }

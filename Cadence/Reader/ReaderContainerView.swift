@@ -28,7 +28,6 @@ struct ReaderContainerView: View {
                 // which an optional @State read in a helper func does not.
                 ReaderContentView(
                     session: session,
-                    book: book,
                     settings: settings,
                     chromeVisible: $chromeVisible,
                     showSettings: $showSettings,
@@ -75,7 +74,6 @@ struct ReaderContainerView: View {
 /// `highlightedTokenIndex`, which drives the word highlight during playback.
 private struct ReaderContentView: View {
     @Bindable var session: ReadingSession
-    let book: Book
     let settings: ReaderSettings
     @Binding var chromeVisible: Bool
     @Binding var showSettings: Bool
@@ -143,7 +141,7 @@ private struct ReaderContentView: View {
             }
             Spacer()
             VStack(spacing: 1) {
-                Text(book.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(session.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                 Text("Chapter \(session.chapterIndex + 1) of \(session.chapterCount)")
                     .font(.caption2).foregroundStyle(.secondary)
             }

@@ -11,6 +11,9 @@ import UIKit
 final class ReadingSession {
     /// Re-pointed by `rebind(to:)` when the library store is swapped under an open session.
     private(set) var book: Book
+    /// The open book's title as the current store has it. The reader's top bar reads this, not the
+    /// `Book` it was opened with, which belongs to the discarded store after a swap.
+    var title: String { book.title }
     private var context: ModelContext
     /// The store was swapped and this book is not in the new one: nothing is written anywhere.
     private var storeLost = false

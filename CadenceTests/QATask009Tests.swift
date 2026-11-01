@@ -45,12 +45,22 @@ struct QATask009ChunkingTests {
     // (1 sentence) or the aligner stops using `isAbbreviationPeriod` (weight 0).
     @Test(arguments: [
         ("He said no. 4 men left.", ["He said no.", "4 men left."]),
-        ("She counted them. 4 men were there.", ["She counted them.", "4 men were there."]),
         ("He left. No. 4 was best.", ["He left.", "No. 4 was best."]),
-        ("It was over. 1984 was a long way off.", ["It was over.", "1984 was a long way off."]),
     ] as [(String, [String])])
     func aDigitAfterARealSentenceEndSplits(text: String, expected: [String]) {
         #expect(chunks(text) == expected)
+    }
+
+    // Friday's TASK-009 decision: a period followed by a digit does not end a sentence (the 7eaa3aa default),
+    // except lowercase "no.". Red if the digit branch is widened beyond "no".
+    @Test(arguments: [
+        "She counted them. 4 men were there.",
+        "It was over. 1984 was a long way off.",
+        "He said nos. 4 men left.",
+        "He said art. 4 men left.",
+    ])
+    func anOrdinaryPeriodBeforeADigitStaysOneSentence(text: String) {
+        #expect(chunks(text).count == 1)
     }
 
     @Test func chunkerAndAlignerAgreeOnNoFour() {
@@ -98,9 +108,7 @@ struct QATask009ChunkingTests {
         "It weighs approx. 5 pounds.",
     ])
     func unlistedAbbreviationsBeforeADigitStayOneSentence(text: String) {
-        withKnownIssue("D2 over-split: an unlisted abbreviation before a digit is cut as a sentence end") {
-            #expect(chunks(text).count == 1)
-        }
+        #expect(chunks(text).count == 1)
     }
 
     // OC-T9-D2d. Digits with no letter in the word: list markers and numbers stay out of the rule.
@@ -312,6 +320,18 @@ struct QATask009RebindTests {
 
     private func savedWordIndexes(_ c: ModelContainer) throws -> [Int] {
         try ModelContext(c).fetch(FetchDescriptor<ReadingProgress>()).map(\.wordIndex)
+    }
+
+    // OC-T9-W3x. given: the real store holds the same book under a newer title. when: the session re-binds.
+    // then: the title the reader's top bar shows is the real store's, not the discarded stand-in's.
+    // Red if: the reader keeps showing the `Book` it was opened with.
+    @Test func afterRebindTheTitleIsTheRealStoresTitle() async throws {
+        let r = try await rig(realHasBook: true); defer { r.cleanup() }
+        r.realBook?.title = "Swap, Second Edition"
+        try r.real.mainContext.save()
+        #expect(r.session.title == "Swap")
+        #expect(r.session.rebind(to: r.real.mainContext))
+        #expect(r.session.title == "Swap, Second Edition")
     }
 
     // OC-T9-W3a. given: a session opened on the stand-in, the real store takes over with the same book.
