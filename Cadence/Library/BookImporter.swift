@@ -22,7 +22,7 @@ struct ImportAlert: Identifiable, Equatable {
     static let duplicateTitle = "Already in Your Library"
 
     /// Two messages for the same user become one: every line of both, each once, in order. A
-    /// failure keeps the failure title; a locked-library notice keeps its own.
+    /// failure keeps the failure title; a locked-library notice keeps its own over a duplicate notice.
     func merged(with newer: ImportAlert) -> ImportAlert {
         var lines = message.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
         for line in newer.message.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
@@ -30,6 +30,10 @@ struct ImportAlert: Identifiable, Equatable {
         let title: String
         if self.title == Self.failureTitle || newer.title == Self.failureTitle { title = Self.failureTitle }
         else if self.title == newer.title { title = self.title }
+        // Locked beside a duplicate notice: the lock is the reason nothing was added, so it names the alert.
+        else if self.title == LibraryWriteAccess.readOnlyTitle || newer.title == LibraryWriteAccess.readOnlyTitle {
+            title = LibraryWriteAccess.readOnlyTitle
+        }
         else { title = Self.failureTitle }
         return ImportAlert(title: title, message: lines.joined(separator: "\n"))
     }
@@ -62,8 +66,9 @@ final class BookImporter {
     private let coversDirectory: URL
     private let inboxDirectories: [URL]
     private let persist: Persist
-    /// Hashes being imported right now, so the same file started twice at once adds one book.
-    private var inFlightHashes: Set<String> = []
+    /// Imports running right now, by content hash. The same file started twice at once adds one
+    /// book, and the second caller gets the first one's outcome (its error too, if it fails).
+    private var inFlight: [String: Task<Outcome, Error>] = [:]
 
     /// Where the system drops files handed to the app ("Open in", share sheet).
     static var defaultInboxDirectories: [URL] {
@@ -146,12 +151,29 @@ final class BookImporter {
             lastImportedBookID = existing.id
             return .duplicate(title: existing.title)
         }
-        guard inFlightHashes.insert(hash).inserted else {
-            Log.library.notice("Skipped duplicate import — same file already importing")
-            return .duplicate(title: url.deletingPathExtension().lastPathComponent)
+        if let running = inFlight[hash] {
+            Log.library.notice("Same file already importing — waiting for its outcome")
+            switch try await running.value {
+            case .imported(let id):
+                lastImportedBookID = id
+                let title = try existingBook(withHash: hash, context: context)?.title
+                return .duplicate(title: title ?? url.deletingPathExtension().lastPathComponent)
+            case .duplicate(let title):
+                return .duplicate(title: title)
+            }
         }
-        defer { inFlightHashes.remove(hash) }
+        let work = Task { @MainActor in
+            try await self.importNew(from: source, hash: hash, context: context)
+        }
+        inFlight[hash] = work
+        defer { inFlight[hash] = nil }
+        return try await work.value
+    }
 
+    /// The part of an import that runs once per distinct file: parse, copy, cover, persist.
+    @MainActor
+    private func importNew(from url: URL, hash: String, context: ModelContext) async throws -> Outcome {
+        let source = url
         // Parse off the main actor — this can be heavy for large books.
         let document = try await Task.detached(priority: .userInitiated) {
             try EPUBParser.parse(url: source)

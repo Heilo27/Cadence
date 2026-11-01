@@ -37,7 +37,9 @@ actor ProsodyStore {
     /// v7 = sentence cuts changed again (`SentenceBoundary`/`SentenceChunker`): a chunk that opens
     /// on a quote keeps it, "Jr."/"Sr." before a capital end the sentence, lone quote marks stay
     /// with their sentence. The cached text differs for those sentences, so the library re-bakes.
-    static let promptVersion = 7
+    /// v8 = a word's period before a digit ("He said no. 4 men left.") now ends the sentence, and an
+    /// opener glued to a dash ("said\u{2014}\"Go") is kept. The cached text differs for those sentences.
+    static let promptVersion = 8
 
     init(bookID: UUID) {
         self.bookID = bookID

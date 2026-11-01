@@ -95,8 +95,12 @@ enum SentenceChunker {
             guard SentenceBoundary.openers.contains(text[prev]) else { break }
             i = prev
         }
-        // Only when the marks stand at the front of a word, not inside one ("rock'n'roll").
-        if i < start, i > text.startIndex, !text[text.index(before: i)].isWhitespace { return start }
+        // Only when the marks stand at the front of a word, not inside one ("rock'n'roll"). Space,
+        // a dash or other punctuation before them ("said\u{2014}\"Go") is a front.
+        if i < start, i > text.startIndex {
+            let before = text[text.index(before: i)]
+            if before.isLetter || before.isNumber { return start }
+        }
         return i
     }
 
@@ -124,7 +128,7 @@ enum SentenceChunker {
 
         guard let lastWord else { return false }
         let nextWord = next.split(whereSeparator: { $0.isWhitespace }).first.map(String.init)
-        return SentenceBoundary.isAbbreviationPeriod(word: lastWord, next: nextWord)
+        return SentenceBoundary.periodContinues(word: lastWord, next: nextWord)
     }
 
     /// `.bySentences` fragment, cut again where it kept two real sentences together.

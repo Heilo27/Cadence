@@ -77,17 +77,22 @@ struct LibraryView: View {
         .sheet(isPresented: $showSettings) {
             LibrarySettingsView(library: library)
         }
+        // `presenting:` hands the book to the buttons by value when the dialog opens. SwiftUI may clear
+        // the isPresented binding (cancelling the pending state) before a button's action runs; the
+        // action must not depend on state that the dismissal can empty.
         .confirmationDialog(
             "Remove \u{201C}\(removal.item?.title ?? "this book")\u{201D}?",
             isPresented: Binding(get: { removal.isPending },
                                  set: { if !$0 { removal.cancel() } }),
-            titleVisibility: .visible
-        ) {
+            titleVisibility: .visible,
+            presenting: removal.item
+        ) { book in
             Button("Remove Book", role: .destructive) {
-                if let book = removal.confirm() { delete(book) }
+                _ = removal.confirm()
+                delete(book)
             }
             Button("Cancel", role: .cancel) { removal.cancel() }
-        } message: {
+        } message: { _ in
             Text("This also deletes your reading position and bookmarks for it.")
         }
         .overlay {

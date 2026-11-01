@@ -85,6 +85,25 @@ enum SentenceBoundary {
         return !sentenceStarters.contains(leadingWord(of: next).lowercased())
     }
 
+    /// True when the period that ends `word` does NOT end a sentence, given the word that
+    /// follows it. This is the one question every consumer asks (chunker, pause shaper, HD gap
+    /// weighting): an abbreviation period (`isAbbreviationPeriod`), or any period or ellipsis
+    /// before a number ("Oct. 4", "ca. 1850", "She counted them. 4 men were there."), which
+    /// Apple's splitter does not cut either. The one exception is the lowercase answer "no."
+    /// ("He said no. 4 men left."), which ends the sentence.
+    static func periodContinues(word: String, next: String?) -> Bool {
+        let c = core(of: word)
+        if c.hasSuffix("."), !c.hasSuffix(".."), startsWithDigit(next) {
+            return !isAnswerNo(word)
+        }
+        return isAbbreviationPeriod(word: word, next: next)
+    }
+
+    /// Lowercase "no." (the answer), as opposed to the abbreviation "No." / "house no. 4".
+    private static func isAnswerNo(_ word: String) -> Bool {
+        abbreviationBody(of: word) == "no"
+    }
+
     /// True when the first letter of `text` (openers skipped) is lowercase, i.e. the
     /// text before it did not really end.
     static func startsLowercase(_ text: String?) -> Bool {
@@ -101,8 +120,10 @@ enum SentenceBoundary {
     /// Whitespace positions inside `text` where Apple's `.bySentences` kept two
     /// sentences together but the first ends in an initial-shaped period followed by
     /// a sentence starter ("So did I. He left.", "Plan B. He left."), or in an abbreviation
-    /// that ends a sentence before a capital ("John Smith Jr. He left."). Each index is
-    /// where the next sentence begins.
+    /// that ends a sentence before a capital ("John Smith Jr. He left."), or in lowercase "no."
+    /// before a digit ("He said no. 4 men left."). A period before a digit is otherwise never a
+    /// sentence end here ("On Oct. 4", "ca. 1850"); the single exception trades "house no. 4"
+    /// (wrongly cut) for the answer "no." (rightly cut). Each index is where the next sentence begins.
     static func missedSplitPoints(in text: String) -> [String.Index] {
         var points: [String.Index] = []
         var i = text.startIndex
@@ -118,11 +139,17 @@ enum SentenceBoundary {
                 var e = k
                 while e < text.endIndex, !text[e].isWhitespace { e = text.index(after: e) }
                 let next = String(text[k..<e])
-                if let body = abbreviationBody(of: word),
-                   isInitial(body) || isDottedAcronym(body) || continueBeforeLowercase.contains(body.lowercased()),
-                   !isAbbreviationPeriod(word: word, next: next),
-                   firstLetter(of: next)?.isUppercase == true {
-                    points.append(k)
+                if let body = abbreviationBody(of: word), !isAbbreviationPeriod(word: word, next: next) {
+                    let startsSentence = firstLetter(of: next)?.isUppercase == true
+                    if startsSentence,
+                       isInitial(body) || isDottedAcronym(body) || continueBeforeLowercase.contains(body.lowercased()) {
+                        points.append(k)
+                    } else if isAnswerNo(word), startsWithDigit(next) {
+                        // Lowercase "no." before a digit is the answer, not the abbreviation ("He said no.
+                        // 4 men left."); capital "No. 4" is excluded by `isAbbreviationPeriod`. Apple does
+                        // not split before a digit.
+                        points.append(k)
+                    }
                 }
             }
             i = j

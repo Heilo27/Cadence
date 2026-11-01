@@ -21,6 +21,8 @@ private final class FakeBackend: HDPlaybackBackend {
     private var halted = false
     private var clock: Int?
     var startError: Error?
+    /// QA TASK-009: the start numbered N (1-based, counting every attempt) succeeds despite `startError`.
+    var succeedOnStart: Int?
     var activateError: Error?
     private(set) var startCount = 0
     private(set) var activateCount = 0
@@ -51,7 +53,7 @@ private final class FakeBackend: HDPlaybackBackend {
     func buildGraph(sampleRate: Double) throws { isGraphBuilt = true }
     func startEngine() throws {
         startCount += 1
-        if let startError { throw startError }
+        if let startError, succeedOnStart != startCount { throw startError }
         isEngineRunning = true
     }
     func stopEngine() { isEngineRunning = false }
@@ -73,16 +75,30 @@ private final class CountingCenter: NotificationCenter, @unchecked Sendable {
     override func removeObserver(_ observer: Any) { removed += 1; super.removeObserver(observer) }
 }
 
+/// A clock the test moves by hand, so the retry window is exercised without waiting seconds.
+@MainActor
+private final class FakeTime {
+    var instant = ContinuousClock.now
+    func advance(_ by: Duration) { instant = instant.advanced(by: by) }
+}
+
 @MainActor
 private final class Rig {
     let backend = FakeBackend()
     let center: NotificationCenter
     let output: AVAudioEngineHDOutput
     var errors: [String] = []
+    let time = FakeTime()
 
-    init(center: NotificationCenter = NotificationCenter()) throws {
+    /// The retry window runs on `time` (never moves unless the test advances it), so the default
+    /// window is effectively unlimited; pass a real `retryWindow` to use the clock instead.
+    init(center: NotificationCenter = NotificationCenter(),
+         retryDelay: Duration = .seconds(1), retryWindow: Duration = .seconds(5)) throws {
         self.center = center
-        output = AVAudioEngineHDOutput(backend: backend, notificationCenter: center)
+        let time = time
+        output = AVAudioEngineHDOutput(backend: backend, notificationCenter: center,
+                                       restartRetryDelay: retryDelay, restartRetryWindow: retryWindow,
+                                       now: { time.instant })
         output.onError = { [unowned self] in errors.append($0) }
         try output.prepare(sampleRate: 24_000)
     }
@@ -448,6 +464,64 @@ extension HDAudioOutputTests {
         #expect(r.errors.isEmpty)
     }
 
+    // RV-m2. The interruption codes only mean "someone else holds the audio" in the OSStatus domain.
+    @Test func anInterruptionCodeInAnotherDomainIsNotAnInterruption() {
+        let code = AVAudioSession.ErrorCode.insufficientPriority.rawValue
+        #expect(AVAudioEngineHDOutput.isInterruptionError(NSError(domain: NSOSStatusErrorDomain, code: code)))
+        #expect(!AVAudioEngineHDOutput.isInterruptionError(NSError(domain: NSCocoaErrorDomain, code: code)))
+        #expect(!AVAudioEngineHDOutput.isInterruptionError(NSError(domain: "com.example.other", code: code)))
+    }
+
+    // RV-m1. given: a restart refused like an interruption, but no `.began` ever arrived (nothing will
+    // post an end), then the system lets go. then: the output retries on its own and resumes at the kept frame.
+    @Test func aRefusedRestartWithNoInterruptionNotificationRetriesByItself() async throws {
+        let r = try Rig(retryDelay: .milliseconds(20))
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(300)
+        _ = r.output.playedFrames
+        r.backend.engineDown()
+        r.backend.startError = interruptionError
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(r.backend.isEngineRunning == false)
+        #expect(r.errors.isEmpty, "still retrying, not yet a failure")
+
+        r.backend.startError = nil
+        #expect(await waitUntil { r.backend.isEngineRunning })
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+        #expect(r.errors.isEmpty)
+    }
+
+    // RV-m1 / TASK-009 (time-based budget). given: the refusal never clears. then: it does not stay silent
+    // until a watchdog; once 5 s have passed since the first refusal it reports once, which is what makes the session fall back to Apple.
+    @Test func aRefusalThatNeverClearsFallsBackAfterTheRetryWindow() async throws {
+        let r = try Rig(retryDelay: .milliseconds(10))
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.engineDown()
+        r.backend.startError = interruptionError
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(r.errors.isEmpty, "inside the window it keeps retrying")
+        r.time.advance(.seconds(5))
+        #expect(await waitUntil { !r.errors.isEmpty })
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(r.errors.count == 1, "reported once, then the retries stop")
+    }
+
+    // RV-m1. An interruption that really began holds the retry: nothing restarts until it ends.
+    @Test func theRetryWaitsOutARealInterruption() async throws {
+        let r = try Rig(retryDelay: .milliseconds(10))
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.postInterruption(began: true)
+        r.backend.engineDown()
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(r.backend.isEngineRunning == false)
+        #expect(r.errors.isEmpty)
+        r.postInterruption(began: false)
+        #expect(await waitUntil { r.backend.isEngineRunning })
+    }
+
     // OC-RV-3a. given: 2000 frames enqueued as two 1000-frame sentences, listener at p, engine lost.
     // when: rebuilt. then: exactly frames p..<2000 are scheduled, once. Boundaries 0, 1, 999, 1000
     // (a sentence edge), 1001, 1999, 2000. Red on any off-by-one in the resume frame or slicing.
@@ -610,6 +684,317 @@ extension HDAudioOutputTests {
         let starts = r.backend.startCount
         r.postConfigurationChange()
         #expect(await waitUntil { r.backend.startCount == starts + 1 })
+        #expect(r.backend.scheduledSamples == Rig.ramp(200, 800))
+    }
+}
+
+
+// MARK: - TASK-009 adversarial QA (Worf): restart retry bounds, cancel paths, domain check
+
+extension HDAudioOutputTests {
+
+    private func downWithRefusal(_ r: Rig, _ error: Error = interruptionError) {
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.engineDown()
+        r.backend.startError = error
+    }
+
+    // OC-T9-I1a (reworked for the time-based budget, Friday 2026-11-01). given: a refusal that never clears.
+    // then: it keeps asking for as long as the 5 s window is open, however many starts that takes, then reports
+    // ONCE and makes no start after the report. Red if: the budget is a count again, or the report repeats.
+    @Test func persistentRefusalRetriesUntilTheWindowClosesThenReportsOnce() async throws {
+        let r = try Rig(retryDelay: .milliseconds(5))
+        let base = r.backend.startCount  // the prepare() start; everything below is counted after it
+        downWithRefusal(r)
+        r.postConfigurationChange()
+        #expect(await waitUntil { r.backend.startCount >= base + 12 }, "more starts than any count budget allowed")
+        #expect(r.errors.isEmpty, "the window is still open")
+        r.time.advance(.seconds(5))
+        #expect(await waitUntil { !r.errors.isEmpty })
+        let after = r.backend.startCount
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(r.backend.startCount == after, "no start after the report")
+        #expect(r.errors.count == 1)
+        #expect(r.errors.first?.hasPrefix("Audio engine would not restart") == true)
+    }
+
+    // OC-T9-I1b. Success late in the window: nothing reported, tail rebuilt from the kept frame.
+    @Test func successLateInTheWindowReportsNothing() async throws {
+        let r = try Rig(retryDelay: .milliseconds(5))
+        let base = r.backend.startCount  // the prepare() start; everything below is counted after it
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(300)
+        _ = r.output.playedFrames
+        r.backend.engineDown()
+        r.backend.startError = interruptionError
+        r.postConfigurationChange()
+        #expect(await waitUntil { r.backend.startCount >= base + 3 })
+        r.time.advance(.milliseconds(4_900))
+        r.backend.startError = nil
+        #expect(await waitUntil { r.backend.isEngineRunning })
+        #expect(r.errors.isEmpty)
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+    }
+
+    // OC-T9-I1c. The window closed before the system let go: the refusal is reported and the later success
+    // is never tried. Red if: a refusal at or past the window still schedules another start.
+    @Test func successAfterTheWindowClosedIsTooLate() async throws {
+        let r = try Rig(retryDelay: .milliseconds(5))
+        let base = r.backend.startCount  // the prepare() start; everything below is counted after it
+        downWithRefusal(r)
+        r.postConfigurationChange()
+        #expect(await waitUntil { r.backend.startCount >= base + 2 })
+        r.time.advance(.seconds(5))
+        #expect(await waitUntil { !r.errors.isEmpty })
+        r.backend.startError = nil
+        let after = r.backend.startCount
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(r.backend.startCount == after)
+        #expect(r.backend.isEngineRunning == false)
+        #expect(r.errors.count == 1)
+    }
+
+    // OC-T9-I1d. A zero window: the first refusal is reported at once, with no timer.
+    @Test func zeroWindowReportsTheFirstRefusalImmediately() async throws {
+        let r = try Rig(retryDelay: .milliseconds(5), retryWindow: .zero)
+        let base = r.backend.startCount  // the prepare() start; everything below is counted after it
+        downWithRefusal(r)
+        r.postConfigurationChange()
+        #expect(await waitUntil { !r.errors.isEmpty })
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(r.backend.startCount == base + 1)
+        #expect(r.errors.count == 1)
+    }
+
+    // OC-T9-I2a. given: the interruption code in a NON-OSStatus domain, from a real rebuild. then: reported at once
+    // (one start, one report, no retry). Red if: `isInterruptionError` drops the domain test.
+    @Test(arguments: [NSCocoaErrorDomain, NSPOSIXErrorDomain, "com.example.audio"])
+    func sameCodeInAnotherDomainIsReportedNotRetried(domain: String) async throws {
+        let r = try Rig(retryDelay: .milliseconds(5))
+        let base = r.backend.startCount  // the prepare() start; everything below is counted after it
+        downWithRefusal(r, NSError(domain: domain, code: AVAudioSession.ErrorCode.insufficientPriority.rawValue))
+        r.postConfigurationChange()
+        #expect(await waitUntil { !r.errors.isEmpty })
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(r.backend.startCount == base + 1)
+        #expect(r.errors.count == 1)
+    }
+
+    // OC-T9-I2b. Each of the three codes in OSStatus is an interruption; a neighbouring code is not.
+    @Test func exactlyTheThreeCodesInOSStatusAreInterruptions() {
+        for code in [AVAudioSession.ErrorCode.insufficientPriority, .cannotInterruptOthers, .isBusy] {
+            #expect(AVAudioEngineHDOutput.isInterruptionError(NSError(domain: NSOSStatusErrorDomain, code: code.rawValue)), "\(code)")
+        }
+        for code in [AVAudioSession.ErrorCode.cannotStartPlaying, .badParam, .sessionNotActive, .siriIsRecording] {
+            #expect(!AVAudioEngineHDOutput.isInterruptionError(NSError(domain: NSOSStatusErrorDomain, code: code.rawValue)), "\(code)")
+        }
+        #expect(!AVAudioEngineHDOutput.isInterruptionError(NSError(domain: NSOSStatusErrorDomain, code: 0)))
+        #expect(!AVAudioEngineHDOutput.isInterruptionError(NSError(domain: NSOSStatusErrorDomain, code: -10868)))
+    }
+
+    // OC-T9-I2c. A genuine error DURING a retry sequence is reported at that moment, not after the budget.
+    @Test func aGenuineErrorMidSequenceIsReportedAtOnce() async throws {
+        let r = try Rig(retryDelay: .milliseconds(30))
+        let base = r.backend.startCount  // the prepare() start; everything below is counted after it
+        downWithRefusal(r)
+        r.postConfigurationChange()
+        #expect(await waitUntil { r.backend.startCount == base + 1 }, "the first refused rebuild")
+        r.backend.startError = genuineError
+        #expect(await waitUntil { !r.errors.isEmpty })
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(r.backend.startCount == base + 2)
+        #expect(r.errors.count == 1)
+    }
+
+    // OC-T9-I3a. `.began` while a retry is waiting: no start until `.ended`, then exactly one.
+    @Test func interruptionBeganDuringTheWaitHoldsEveryStart() async throws {
+        let r = try Rig(retryDelay: .milliseconds(30))
+        let base = r.backend.startCount  // the prepare() start; everything below is counted after it
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.engineDown()
+        r.backend.startError = interruptionError
+        r.postConfigurationChange()
+        #expect(await waitUntil { r.backend.startCount == base + 1 }, "the first refused rebuild")
+        r.postInterruption(began: true)
+        r.backend.startError = nil
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(r.backend.startCount == base + 1, "the retry fired during the interruption and started the engine")
+        #expect(r.errors.isEmpty)
+        r.postInterruption(began: false)
+        #expect(await waitUntil { r.backend.isEngineRunning })
+        #expect(r.backend.startCount == base + 2)
+    }
+
+    // OC-T9-I3b. `stop()` during the wait: the pending retry never starts the engine, and a later refusal gets a
+    // fresh window (4 s since the first refusal, `stop()`, 4 s more: 8 s in all, but 4 s in the new run).
+    @Test func stopDuringTheWaitCancelsTheRetryAndResetsTheWindow() async throws {
+        let r = try Rig(retryDelay: .milliseconds(40))
+        let base = r.backend.startCount  // the prepare() start; everything below is counted after it
+        downWithRefusal(r)
+        r.postConfigurationChange()
+        #expect(await waitUntil { r.backend.startCount == base + 1 }, "the first refused rebuild")
+        r.time.advance(.seconds(4))
+        r.output.stop()
+        r.backend.startError = nil
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(r.backend.startCount == base + 1, "a cancelled retry started the engine")
+        #expect(r.backend.isEngineRunning == false)
+        #expect(r.errors.isEmpty)
+        r.time.advance(.seconds(4))
+        r.output.enqueue(Rig.ramp(0, 500))
+        r.backend.engineDown()
+        r.backend.startError = interruptionError
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(r.errors.isEmpty, "the window started again after stop()")
+        r.output.stop()
+    }
+
+    // OC-T9-I3c. The output is released during the wait: the retry task must not keep it alive or start anything.
+    // Red if: the retry task captures `self` strongly. (Dropping only the `deinit` cancel is unobservable: the
+    // weak capture already turns the woken task into a no-op, so that mutation is equivalent.)
+    @Test func deinitDuringTheWaitCancelsTheRetry() async throws {
+        let backend: FakeBackend
+        let base: Int
+        weak var weakOutput: AVAudioEngineHDOutput?
+        do {
+            let r = try Rig(retryDelay: .milliseconds(30))
+            base = r.backend.startCount
+            backend = r.backend
+            downWithRefusal(r)
+            r.postConfigurationChange()
+            #expect(await waitUntil { backend.startCount == base + 1 }, "the first refused rebuild")
+            weakOutput = r.output
+        }
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(weakOutput == nil, "the retry task retained the output")
+        #expect(backend.startCount == base + 1, "a retry started the engine after the output was released")
+    }
+
+    // OC-T9-I3d. Pause during the wait: the retry fires but defers; resume does the rebuild once.
+    @Test func pauseDuringTheWaitDefersTheRetryUntilResume() async throws {
+        let r = try Rig(retryDelay: .milliseconds(30))
+        let base = r.backend.startCount  // the prepare() start; everything below is counted after it
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.engineDown()
+        r.backend.startError = interruptionError
+        r.postConfigurationChange()
+        #expect(await waitUntil { r.backend.startCount == base + 1 }, "the first refused rebuild")
+        r.output.pause()
+        r.backend.startError = nil
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(r.backend.startCount == base + 1)
+        #expect(r.errors.isEmpty)
+        r.output.resume()
+        #expect(await waitUntil { r.backend.isEngineRunning })
+        #expect(r.backend.startCount == base + 2)
+    }
+
+    // OC-T9-I4 (reworked, Friday 2026-11-01). A burst of configuration changes during a refusal: each tries a
+    // restart, but only one timer is ever pending and the burst does not use up the budget.
+    @Test func aConfigurationChangeBurstSpawnsNoExtraTimersAndDoesNotFallBack() async throws {
+        let r = try Rig(retryDelay: .seconds(30))
+        let base = r.backend.startCount  // the prepare() start; everything below is counted after it
+        downWithRefusal(r)
+        for _ in 0..<20 { r.postConfigurationChange() }
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(r.backend.startCount == base + 20)
+        #expect(r.errors.isEmpty, "a burst inside the window must not fall back to Apple")
+        r.output.stop()
+    }
+
+    // OC-T9-I4b. Past the window, the next refusal reports once (not once per notification), and a burst that
+    // follows starts a fresh window instead of reporting again.
+    @Test func afterTheWindowOneReportThenAFreshWindow() async throws {
+        let r = try Rig(retryDelay: .seconds(30))
+        downWithRefusal(r)
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(50))
+        r.time.advance(.seconds(5))
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(r.errors.count == 1)
+        for _ in 0..<3 { r.postConfigurationChange() }
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(r.errors.count == 1, "the burst after a report is a new window")
+        r.output.stop()
+    }
+
+    // TASK-009 minor. The window is time since the FIRST refusal, so slow refusals add up to a report.
+    // Red if: the window restarts on each refusal.
+    @Test func slowRefusalsAddUpToAReport() async throws {
+        let r = try Rig(retryDelay: .seconds(30))
+        downWithRefusal(r)
+        for _ in 0..<6 {
+            r.postConfigurationChange()
+            try? await Task.sleep(for: .milliseconds(30))
+            r.time.advance(.seconds(1))
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(r.errors.count == 1, "the sixth change lands 5 s after the first refusal")
+        r.output.stop()
+    }
+
+    // TASK-009 minor. An interruption begin or end clears the refusal history: the system's mood has changed, so
+    // the next refusal opens a new 5 s window. 4 s, interruption, 4 s more (8 s since the first refusal).
+    @Test func anInterruptionBeginAndEndStartAFreshWindow() async throws {
+        let r = try Rig(retryDelay: .milliseconds(5))
+        downWithRefusal(r)
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(40))
+        r.time.advance(.seconds(4))
+        r.postInterruption(began: true)
+        try? await Task.sleep(for: .milliseconds(30))
+        r.time.advance(.seconds(4))
+        r.postInterruption(began: false)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(r.errors.isEmpty, "the refusal after the interruption is a new window")
+        #expect(r.backend.isEngineRunning == false)
+        r.output.stop()
+    }
+
+    // The same, with only an `.ended` (no `.began` seen): the end alone clears the history.
+    @Test func anInterruptionEndAloneStartsAFreshWindow() async throws {
+        let r = try Rig(retryDelay: .milliseconds(5))
+        downWithRefusal(r)
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(40))
+        r.time.advance(.seconds(4))
+        r.postInterruption(began: false)
+        try? await Task.sleep(for: .milliseconds(40))
+        r.time.advance(.seconds(4))
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(r.errors.isEmpty, "4 s since the refusal that followed the end, not 8 s since the first")
+        r.output.stop()
+    }
+
+    // TASK-009 minor. A rebuild a configuration change queued before `stop()` must not run after it: it would
+    // start the engine and re-activate the audio session of an output that was just stopped or deactivated.
+    @Test func stopCancelsARebuildQueuedByAConfigurationChange() async throws {
+        let r = try Rig()
+        let base = r.backend.startCount
+        let activations = r.backend.activateCount
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.engineDown()
+        r.postConfigurationChange()
+        r.output.stop()
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(r.backend.startCount == base, "the queued rebuild started the engine after stop()")
+        #expect(r.backend.activateCount == activations, "the queued rebuild re-activated the session after stop()")
+    }
+
+    // The stop must not poison the output: a prepare after it works, and later changes rebuild again.
+    @Test func aConfigurationChangeAfterStopAndPrepareStillRebuilds() async throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.output.stop()
+        try r.output.prepare(sampleRate: 24_000)
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(200)
+        _ = r.output.playedFrames
+        r.backend.engineDown()
+        r.postConfigurationChange()
+        #expect(await waitUntil { r.backend.isEngineRunning })
         #expect(r.backend.scheduledSamples == Rig.ramp(200, 800))
     }
 }

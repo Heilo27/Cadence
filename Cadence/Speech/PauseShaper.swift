@@ -152,7 +152,7 @@ enum PauseShaper {
     private static func endsPause(_ w: String, next: String?) -> Bool {
         let c = core(w)
         guard let last = c.last else { return false }
-        if last == ".", SentenceBoundary.isAbbreviationPeriod(word: w, next: next) { return false }
+        if last == ".", SentenceBoundary.periodContinues(word: w, next: next) { return false }
         if ",;:.!?\u{2026}\u{2014}\u{2013}".contains(last) { return true }
         return w.contains("\u{2014}")   // "gate—and" pauses mid-token
     }

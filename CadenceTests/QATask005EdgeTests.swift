@@ -79,24 +79,30 @@ struct QATask005EdgeTests {
     /// Red if: the opener is dropped when the start token sits right after an em dash.
     @Test func openerAfterAnEmDashIsKept() {
         let text = "He said\u{2014}\"Go now.\" She went."
-        withKnownIssue("DEFECT D1 SentenceChunker.openerStart: opener glued to an em dash is dropped") {
-            #expect(chunks(text, from: 2) == ["\"Go now.\"", "She went."])
-        }
-        // and the consequence: the orphaned closing mark reads as an OPENER and leaks dialogue into the next sentence
-        withKnownIssue("DEFECT D1 consequence: following narration is scanned as dialogue") {
-            let scans = QuoteScanner.scan(sentences: sentences(text, from: 2))
-            #expect(!scans[1].hasDialogueWords)
-        }
+        #expect(chunks(text, from: 2) == ["\"Go now.\"", "She went."])
+        // and the consequence it used to have: the orphaned closing mark read as an OPENER and leaked dialogue into the next sentence
+        let scans = QuoteScanner.scan(sentences: sentences(text, from: 2))
+        #expect(!scans[1].hasDialogueWords)
+    }
+
+    /// An opener glued to a letter is inside a word (rock'n'roll style), not an opener: it must still be left alone.
+    @Test func aMarkInsideAWordIsNotTakenAsAnOpener() {
+        // tokens: They sang rock n roll. Starting at "n", the mark before it is glued to the letter k: part of the word.
+        #expect(chunks("They sang rock\"n\"roll all night.", from: 3) == ["n\"roll all night."])
     }
 
     /// OC-QA5-06b (AC3/AC5). Lowercase "no." before a digit ends the sentence for the aligner (1.5) but the
     /// chunker keeps "He said no. 4 men left." as ONE sentence (Apple does not split before a digit, and
     /// `missedSplitPoints` only looks for a capital). Red when the two agree.
     @Test func lowercaseNoBeforeDigitChunkerAndAlignerDisagree() {
-        withKnownIssue("DEFECT D2 chunker vs aligner disagree at 'no. 4' (AC5)") {
-            #expect(chunks("He said no. 4 men left.") == ["He said no.", "4 men left."])
-        }
+        #expect(chunks("He said no. 4 men left.") == ["He said no.", "4 men left."])
         #expect(weight(". ", "no", "4") == 1.5)
+    }
+
+    /// The rule behind D2 keeps its limits: an abbreviation and an ellipsis before a digit are not sentence ends.
+    @Test func aDigitAfterAnAbbreviationOrEllipsisDoesNotSplit() {
+        #expect(chunks("See Dr. 4 men left.") == ["See Dr. 4 men left."])
+        #expect(chunks("He waited... 4 men left.") == ["He waited... 4 men left."])
     }
 
     /// OC-QA5-07 (AC2). Nested quotes, apostrophes and lone marks: nothing spoken may disappear
@@ -201,7 +207,8 @@ struct QATask005EdgeTests {
         #expect(weight(". ", "No", "4") == 0)
         #expect(weight(". ", "no", "4") == 1.5)
         #expect(weight(". ", "Fig", "three") == 1.5)
-        #expect(weight(". ", "ten", "5") == 1.5)
+        // A period before a digit never ends a sentence (the chunker joins it too), except lowercase "no.".
+        #expect(weight(". ", "ten", "5") == 0)
     }
 
     // MARK: AC4 - Jr. / Sr.
@@ -333,28 +340,28 @@ struct QATask005EdgeTests {
         #expect(SpokenWord(tokenIndex: 3) != SpokenWord(tokenIndex: 4))
     }
 
-    // MARK: AC8 - promptVersion 7 re-bakes once
+    // MARK: AC8 - promptVersion 8 re-bakes once
 
-    /// OC-QA5-24 (AC8). The baked-book set is keyed by version: a book marked done at v6 is NOT done at v7,
-    /// and once marked at v7 it stays done (no second re-bake).
-    /// Red if: `doneKey` stops including `promptVersion`, or the version is not 7.
+    /// OC-QA5-24 (AC8). The baked-book set is keyed by version: a book marked done at v7 is NOT done at v8,
+    /// and once marked at v8 it stays done (no second re-bake).
+    /// Red if: `doneKey` stops including `promptVersion`, or the version is not 8.
     @Test func bakedSetIsKeyedByPromptVersion() {
         let suite = "QATask005.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let id = UUID()
-        defaults.set([id.uuidString], forKey: "prosodyBaked.v6")
-        let pass = ProsodyPassCoordinator(throttle: .zero, defaults: defaults)
-        #expect(ProsodyStore.promptVersion == 7)
-        #expect(!pass.isBaked(id))
         defaults.set([id.uuidString], forKey: "prosodyBaked.v7")
+        let pass = ProsodyPassCoordinator(throttle: .zero, defaults: defaults)
+        #expect(ProsodyStore.promptVersion == 8)
+        #expect(!pass.isBaked(id))
+        defaults.set([id.uuidString], forKey: "prosodyBaked.v8")
         let again = ProsodyPassCoordinator(throttle: .zero, defaults: defaults)
         #expect(again.isBaked(id))
         #expect(!again.isBaked(UUID()))
     }
 
-    /// OC-QA5-25 (AC8). Every older cache file (v1..v6, unversioned) goes on the first v7 open; the v7 file
-    /// of ANOTHER book is untouched; reopening after a bake does not delete the v7 file.
+    /// OC-QA5-25 (AC8). Every older cache file (v1..v7, unversioned) goes on the first v8 open; the v8 file
+    /// of ANOTHER book is untouched; reopening after a bake does not delete the v8 file.
     @Test func olderCachesAreDroppedOnceAndOnlyForThisBook() async throws {
         let dir = URL.prosodyDirectory
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -362,18 +369,18 @@ struct QATask005EdgeTests {
         func url(_ b: UUID, _ s: String) -> URL { dir.appendingPathComponent("\(b.uuidString)\(s).json") }
         let old = [""] + (1...6).map { "-v\($0)" }
         for s in old { try Data("{}".utf8).write(to: url(id, s)) }
-        try Data("{}".utf8).write(to: url(other, "-v6"))
+        try Data("{}".utf8).write(to: url(other, "-v7"))
 
         let first = ProsodyStore(bookID: id)
         for s in old { #expect(!FileManager.default.fileExists(atPath: url(id, s).path), "\(s)") }
-        #expect(FileManager.default.fileExists(atPath: url(other, "-v6").path))
+        #expect(FileManager.default.fileExists(atPath: url(other, "-v7").path))
 
         await first.store(ssml: "<speak>x</speak>", for: "John Smith Jr.")
         await first.flush()
         let second = ProsodyStore(bookID: id)
         #expect(await second.contains("John Smith Jr."))
-        #expect(FileManager.default.fileExists(atPath: url(id, "-v7").path))
+        #expect(FileManager.default.fileExists(atPath: url(id, "-v8").path))
         await second.discard()
-        try? FileManager.default.removeItem(at: url(other, "-v6"))
+        try? FileManager.default.removeItem(at: url(other, "-v7"))
     }
 }

@@ -168,16 +168,37 @@ final class AVAudioEngineHDOutput: HDAudioOutput {
     // Removed from `deinit`, which is nonisolated (same pattern as `AudioSessionEventMonitor`).
     nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
 
+    /// How long to wait before asking again after a restart the system refused as if the audio
+    /// were busy, and how long (from the first refusal) to keep asking before reporting it. The
+    /// budget is time, not a count: a burst of configuration changes each try a restart and must
+    /// not use it up.
+    private let restartRetryDelay: Duration
+    private let restartRetryWindow: Duration
+    private let now: @MainActor () -> ContinuousClock.Instant
+    /// When the current run of refused restarts began; nil when none is in progress.
+    private var firstRefusal: ContinuousClock.Instant?
+    nonisolated(unsafe) private var retryTask: Task<Void, Never>?
+    /// Bumped by `stop()`. A rebuild a configuration change queued before the stop carries the old
+    /// value and is dropped, so a stopped (or deactivated) output is not brought back to life.
+    private var stopEpoch = 0
+
     init(backend: HDPlaybackBackend = SystemHDPlaybackBackend(),
-         notificationCenter: NotificationCenter = .default) {
+         notificationCenter: NotificationCenter = .default,
+         restartRetryDelay: Duration = .seconds(1),
+         restartRetryWindow: Duration = .seconds(5),
+         now: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now }) {
         self.backend = backend
         center = notificationCenter
+        self.restartRetryDelay = restartRetryDelay
+        self.restartRetryWindow = restartRetryWindow
+        self.now = now
     }
 
     /// Without this the notification centre keeps the observer blocks alive after the output
     /// is gone, until the next `deactivateAudioSession` that may never come.
     deinit {
         observers.forEach { center.removeObserver($0) }
+        retryTask?.cancel()
     }
 
     private var enqueuedFrames = 0
@@ -271,6 +292,8 @@ final class AVAudioEngineHDOutput: HDAudioOutput {
         paused = false
         playing = false
         needsRebuild = false
+        stopEpoch += 1
+        cancelRestartRetry()
     }
 
     func deactivateAudioSession() {
@@ -308,15 +331,25 @@ final class AVAudioEngineHDOutput: HDAudioOutput {
             try backend.activateSession()
             try backend.startEngine()
         } catch {
-            if Self.isInterruptionError(error) {   // `interrupted` was ruled out by the guard above
+            // `interrupted` was ruled out by the guard above, so no `.ended` notification is coming
+            // for this refusal: ask again by ourselves until the window since the first refusal
+            // closes, then report.
+            let current = now()
+            let first = Self.isInterruptionError(error) ? (firstRefusal ?? current) : nil
+            if let first, first.duration(to: current) < restartRetryWindow {
+                firstRefusal = first
                 needsRebuild = true
-                Log.speech.notice("HD.output: engine restart deferred, audio is interrupted: \(error.localizedDescription, privacy: .public)")
+                scheduleRestartRetry()
+                Log.speech.notice("HD.output: engine restart refused as busy, retrying: \(error.localizedDescription, privacy: .public)")
             } else {
+                cancelRestartRetry()
+                needsRebuild = false
                 onError?("Audio engine would not restart: \(error.localizedDescription)")
             }
             return
         }
         needsRebuild = false
+        cancelRestartRetry()
         // Always put the unplayed backlog back, so it plays instead of being repeated or lost.
         for chunk in backlog.remaining(from: resumeAt) { backend.schedule(chunk) }
         // With nothing left to play the player stays idle (`playing` false), and the next
@@ -328,10 +361,29 @@ final class AVAudioEngineHDOutput: HDAudioOutput {
         Log.speech.notice("HD.output: engine rebuilt at frame \(resumeAt)")
     }
 
-    /// Session errors the system returns while another app holds the audio (a call, Siri).
+    private func scheduleRestartRetry() {
+        retryTask?.cancel()
+        let delay = restartRetryDelay
+        retryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.retryTask = nil
+            if self.needsRebuild { self.rebuildEngine() }
+        }
+    }
+
+    private func cancelRestartRetry() {
+        retryTask?.cancel()
+        retryTask = nil
+        firstRefusal = nil
+    }
+
+    /// Session errors the system returns while another app holds the audio (a call, Siri). They
+    /// are OSStatus codes; the same number in another domain is some other error.
     static func isInterruptionError(_ error: Error) -> Bool {
         let ns = error as NSError
-        guard let code = AVAudioSession.ErrorCode(rawValue: ns.code) else { return false }
+        guard ns.domain == NSOSStatusErrorDomain,
+              let code = AVAudioSession.ErrorCode(rawValue: ns.code) else { return false }
         return [.insufficientPriority, .cannotInterruptOthers, .isBusy].contains(code)
     }
 
@@ -346,7 +398,12 @@ final class AVAudioEngineHDOutput: HDAudioOutput {
         // by the reading session, for both engines.
         observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange,
                                             object: backend.configurationChangeSource, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.rebuildEngine() }
+            // `queue: .main`, so this runs on the main actor; the epoch is read now, not after the hop.
+            let epoch = MainActor.assumeIsolated { self?.stopEpoch }
+            Task { @MainActor in
+                guard let self, self.stopEpoch == epoch else { return }
+                self.rebuildEngine()
+            }
         })
         // Only tracks whether an interruption is in progress, so a configuration change that
         // lands during one is deferred. Pause and resume stay the session's decision
@@ -361,6 +418,9 @@ final class AVAudioEngineHDOutput: HDAudioOutput {
 
     private func interruptionChanged(began: Bool) {
         interrupted = began
+        // Whatever refusals came before, the interruption changes what the system will allow: the
+        // next refusal starts a fresh window.
+        firstRefusal = nil
         // The interruption is over; if the engine was lost during it and we are not held by
         // a pause, bring it back now. Otherwise `resume()` does it.
         if !began, needsRebuild, !paused { rebuildEngine() }

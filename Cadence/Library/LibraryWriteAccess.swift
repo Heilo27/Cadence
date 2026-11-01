@@ -15,7 +15,7 @@ final class LibraryWriteAccess {
     static let readOnlyImportMessage = "Your library is still locked. Unlock your iPhone to add books."
     /// Shown in the reader while nothing can be saved.
     static let readOnlyReaderNotice = "Your library is still locked, so your place isn\u{2019}t being saved. Unlock your iPhone and Cadence will save again."
-    static let readOnlyTitle = "Library Locked"
+    nonisolated static let readOnlyTitle = "Library Locked"
 
     private(set) var isReadOnly: Bool
 

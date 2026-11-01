@@ -28,7 +28,6 @@ struct ReaderContainerView: View {
                 // which an optional @State read in a helper func does not.
                 ReaderContentView(
                     session: session,
-                    book: book,
                     settings: settings,
                     chromeVisible: $chromeVisible,
                     showSettings: $showSettings,
@@ -57,6 +56,15 @@ struct ReaderContainerView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { session?.saveProgress(throttled: false) }
         }
+        // The library store is swapped when the device unlocks (stand-in -> real). The open book
+        // must follow it, or the reader keeps saving into the discarded store. If the new store
+        // does not have this book, close the reader rather than pretend to save.
+        .onChange(of: ObjectIdentifier(context.container)) { _, _ in
+            if let session, !session.rebind(to: context) {
+                session.stopAudio()
+                dismiss()
+            }
+        }
     }
 
 }
@@ -66,7 +74,6 @@ struct ReaderContainerView: View {
 /// `highlightedTokenIndex`, which drives the word highlight during playback.
 private struct ReaderContentView: View {
     @Bindable var session: ReadingSession
-    let book: Book
     let settings: ReaderSettings
     @Binding var chromeVisible: Bool
     @Binding var showSettings: Bool
@@ -134,7 +141,7 @@ private struct ReaderContentView: View {
             }
             Spacer()
             VStack(spacing: 1) {
-                Text(book.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(session.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                 Text("Chapter \(session.chapterIndex + 1) of \(session.chapterCount)")
                     .font(.caption2).foregroundStyle(.secondary)
             }
