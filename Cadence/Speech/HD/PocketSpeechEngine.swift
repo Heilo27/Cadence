@@ -128,11 +128,6 @@ final class PocketSpeechEngine: SpeechEngine {
         teardown()
     }
 
-    func setRate(_ rate: Double) {
-        self.rate = rate
-        output.setPlaybackRate(rate)
-    }
-
     func deactivateAudioSession() {
         stop()
         output.deactivateAudioSession()
@@ -200,12 +195,10 @@ final class PocketSpeechEngine: SpeechEngine {
                 let duration = Double(audio.count) / sr
                 let spans = await alignedSpans(timed, audio: audio, duration: duration)
                 var previous = 0
-                for (i, token) in slice.enumerated() {
-                    let ns = NSRange(token.range, in: text)
+                for i in slice.indices {
                     let frame = max(previous, min(Int(spans[i].start * sr), audio.count))
                     previous = frame
-                    words.append((frame, SpokenWord(tokenIndex: lo + i,
-                                                    characterRange: ns.location..<(ns.location + ns.length))))
+                    words.append((frame, SpokenWord(tokenIndex: lo + i)))
                 }
             }
         }

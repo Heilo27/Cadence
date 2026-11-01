@@ -216,7 +216,7 @@ struct ProsodyContextTests {
         #expect(first.ssml == second.ssml)
     }
 
-    @Test func promptVersionIsSix() {
-        #expect(ProsodyStore.promptVersion == 6)
+    @Test func promptVersionIsSeven() {
+        #expect(ProsodyStore.promptVersion == 7)
     }
 }

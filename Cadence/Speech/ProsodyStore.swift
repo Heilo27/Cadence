@@ -34,7 +34,10 @@ actor ProsodyStore {
     /// v6 = sentence splits changed (`SentenceBoundary`: initials, closers after abbreviations,
     /// paragraph-break merge fix, "So did I. He left."). Entries are cached by sentence text, so
     /// the old splits' cached text (e.g. "Mr." alone) would otherwise linger; the library re-bakes.
-    static let promptVersion = 6
+    /// v7 = sentence cuts changed again (`SentenceBoundary`/`SentenceChunker`): a chunk that opens
+    /// on a quote keeps it, "Jr."/"Sr." before a capital end the sentence, lone quote marks stay
+    /// with their sentence. The cached text differs for those sentences, so the library re-bakes.
+    static let promptVersion = 7
 
     init(bookID: UUID) {
         self.bookID = bookID

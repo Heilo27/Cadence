@@ -23,14 +23,25 @@ enum SentenceBoundary {
     /// Abbreviations that never end a sentence on their own ("Mr. Smith", "St. Louis",
     /// "e.g. this"). The text before the final period, lowercased, with openers removed.
     static let alwaysContinue: Set<String> = [
-        "mr", "mrs", "ms", "dr", "st", "mt", "jr", "sr", "prof", "capt", "col", "gen",
+        "mr", "mrs", "ms", "dr", "st", "mt", "prof", "capt", "col", "gen",
         "lt", "sgt", "rev", "hon", "vs", "fr", "gov", "pres", "sen", "rep", "mme", "mlle",
         "e.g", "i.e", "cf", "viz",
     ]
 
-    /// Abbreviations that can end a sentence ("at 5 p.m. Harry left") but do not when
-    /// the next word is lowercase ("at 5 p.m. on Monday", "fruit, nuts, etc. and").
-    static let continueBeforeLowercase: Set<String> = ["etc", "a.m", "p.m"]
+    /// Abbreviations that can end a sentence ("at 5 p.m. Harry left", "John Smith Jr. He
+    /// left") but do not when the next word is lowercase ("at 5 p.m. on Monday",
+    /// "fruit, nuts, etc. and", "John Smith Jr. met Anne").
+    static let continueBeforeLowercase: Set<String> = ["etc", "a.m", "p.m", "jr", "sr"]
+
+    /// Reference abbreviations that only mean something with a number after them ("Fig. 3",
+    /// "Vol. 2", "pp. 12"). Before a digit the period never ends a sentence.
+    static let continueBeforeDigit: Set<String> = [
+        "fig", "figs", "no", "nos", "vol", "vols", "p", "pp", "ch", "sec", "art", "eq", "eqs", "pt",
+    ]
+
+    /// The members of `continueBeforeDigit` that are also ordinary words ("He said no. 5 men
+    /// left."), so they only count when written with a capital ("No. 4").
+    static let continueBeforeDigitCapitalised: Set<String> = ["no", "nos", "art"]
 
     /// Words that usually open a new sentence. After an initial ("Plan B. He left")
     /// one of these means the period was a real sentence end; any other capitalised
@@ -57,6 +68,10 @@ enum SentenceBoundary {
         let lower = body.lowercased()
 
         if alwaysContinue.contains(lower) { return true }
+        if continueBeforeDigit.contains(lower), startsWithDigit(next),
+           !continueBeforeDigitCapitalised.contains(lower) || body.first?.isUppercase == true {
+            return true
+        }
         if continueBeforeLowercase.contains(lower) { return startsLowercase(next) }
 
         let initialShaped = isInitial(body) || isDottedAcronym(body)
@@ -77,9 +92,16 @@ enum SentenceBoundary {
         return f.isLowercase
     }
 
+    /// True when the first character of `text` (openers skipped) is a digit.
+    static func startsWithDigit(_ text: String?) -> Bool {
+        guard let text, let f = text.first(where: { !openers.contains($0) }) else { return false }
+        return f.isNumber
+    }
+
     /// Whitespace positions inside `text` where Apple's `.bySentences` kept two
     /// sentences together but the first ends in an initial-shaped period followed by
-    /// a sentence starter ("So did I. He left.", "Plan B. He left."). Each index is
+    /// a sentence starter ("So did I. He left.", "Plan B. He left."), or in an abbreviation
+    /// that ends a sentence before a capital ("John Smith Jr. He left."). Each index is
     /// where the next sentence begins.
     static func missedSplitPoints(in text: String) -> [String.Index] {
         var points: [String.Index] = []
@@ -97,7 +119,7 @@ enum SentenceBoundary {
                 while e < text.endIndex, !text[e].isWhitespace { e = text.index(after: e) }
                 let next = String(text[k..<e])
                 if let body = abbreviationBody(of: word),
-                   isInitial(body) || isDottedAcronym(body),
+                   isInitial(body) || isDottedAcronym(body) || continueBeforeLowercase.contains(body.lowercased()),
                    !isAbbreviationPeriod(word: word, next: next),
                    firstLetter(of: next)?.isUppercase == true {
                     points.append(k)
@@ -106,6 +128,21 @@ enum SentenceBoundary {
             i = j
         }
         return points
+    }
+
+    // MARK: Hard breaks
+
+    /// True when `text` holds a blank line (paragraph, heading). A lone newline is only
+    /// source hard-wrapping and does not count.
+    static func hasBlankLine<S: StringProtocol>(_ text: S) -> Bool {
+        text.range(of: "\\n[ \\t]*\\n", options: .regularExpression) != nil
+    }
+
+    /// True when the text between two words is a boundary no abbreviation can bridge: a
+    /// blank line or a scene break. The chunker always cuts there, so the aligner must
+    /// weight such a gap as a sentence end too.
+    static func isHardBreak<S: StringProtocol>(_ gap: S) -> Bool {
+        hasBlankLine(gap) || gap.contains(HTMLText.sceneBreak)
     }
 
     // MARK: Word anatomy
