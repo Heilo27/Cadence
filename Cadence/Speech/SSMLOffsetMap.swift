@@ -10,9 +10,10 @@ import Foundation
 /// and drifting). This map reads the source the same way the synthesizer does and answers
 /// "which word starts here".
 ///
-/// Offsets are UTF-16 (NSRange). The words are `Tokenizer`'s, run over the source's text
-/// content (tags dropped, entities decoded), so they line up with the tokens of the text the
-/// reader highlights.
+/// Offsets are UTF-16 (NSRange). The words are the chapter's own (`WordLayout`, taken from
+/// `chapter.words`) placed on the source's text content (tags dropped, entities decoded), so
+/// they line up with the tokens of the text the reader highlights. Without a layout the
+/// content is tokenized on its own, which is only right for text that is not a chapter fragment.
 struct SSMLOffsetMap {
     /// The text content: tags removed, entities decoded. NBSP and curly quotes are kept.
     let text: String
@@ -22,7 +23,7 @@ struct SSMLOffsetMap {
     private let tokenSourceStart: [Int]
     private let tokenSourceEnd: [Int]
 
-    init(source: String) {
+    init(source: String, words: WordLayout? = nil) {
         var content = String.UnicodeScalarView()
         // Per UTF-16 unit of `content`: the source span it came from.
         var unitStart: [Int] = []
@@ -62,7 +63,9 @@ struct SSMLOffsetMap {
         }
 
         let text = String(content)
-        let tokens = Tokenizer.tokenize(text)
+        // The chapter's words when the layout lines up with this content; otherwise the content
+        // is tokenized alone (hand-built sources, or SSML whose text drifted from the sentence).
+        let tokens = words?.tokens(in: text) ?? Tokenizer.tokenize(text)
         var starts: [Int] = []
         var ends: [Int] = []
         for token in tokens {

@@ -74,50 +74,66 @@ final class PronunciationLexicon {
     /// Example: source "I met Hermione." (tokens I=0, met=1, Hermione=2) with
     /// Hermione→"her my oh nee" yields spoken "I met her my oh nee." and
     /// remap [0,1,2,2,2,2].
+    ///
+    /// The source words are the chapter's (`layout`), never a re-tokenization of the sentence.
+    /// `spokenSpans` places each spoken word in the returned text, one per `remap` entry.
     nonisolated static func substituteForSpeech(
-        entries: [Entry], sentence: String
-    ) -> (text: String, remap: [Int]) {
-        // Build a lowercased lookup of written word → respelling. Whole-word,
-        // case-insensitive. Longer phrases first so they win over their parts.
+        entries: [Entry], layout: WordLayout
+    ) -> (text: String, remap: [Int], spokenSpans: [Range<Int>]) {
+        // Longer phrases first so they win over their parts.
         let sorted = entries.sorted { $0.word.count > $1.word.count }
-        guard !sorted.isEmpty else {
-            return (sentence, identityRemap(for: sentence))
+        guard !sorted.isEmpty, !layout.spans.isEmpty else {
+            return (layout.text, Array(layout.spans.indices), layout.spans)
         }
 
-        // Walk the source token-by-token, emitting either the original word or
-        // its respelling, tracking the source offset for every emitted token.
-        let sourceTokens = Tokenizer.tokenize(sentence)
-        guard !sourceTokens.isEmpty else { return (sentence, []) }
+        // Walk the source word-by-word, emitting either the original word or its respelling,
+        // tracking the source offset for every emitted word.
+        let units = Array(layout.text.utf16)
+        func string(_ r: Range<Int>) -> String { String(decoding: units[r], as: UTF16.self) }
 
-        var out = ""
+        var out: [UInt16] = []
         var remap: [Int] = []
-        var cursor = sentence.startIndex
+        var spokenSpans: [Range<Int>] = []
+        var cursor = 0
 
-        for (offset, token) in sourceTokens.enumerated() {
-            // Emit the inter-token text (spaces, punctuation) verbatim.
-            out += String(sentence[cursor..<token.range.lowerBound])
-            cursor = token.range.upperBound
+        for (offset, span) in layout.spans.enumerated() {
+            let lo = max(span.lowerBound, cursor)
+            let hi = max(span.upperBound, lo)
+            // Emit the inter-word text (spaces, punctuation) verbatim.
+            out += units[cursor..<lo]
+            cursor = hi
+            let word = string(lo..<hi)
 
             if let respelling = sorted.first(where: {
-                $0.word.compare(token.text, options: .caseInsensitive) == .orderedSame
+                $0.word.compare(word, options: .caseInsensitive) == .orderedSame
             })?.spokenAs {
                 // Replace the written word with its respelling; every respelled
                 // sub-word points back to this source offset.
-                out += respelling
-                let subCount = max(1, Tokenizer.tokenize(respelling).count)
-                remap.append(contentsOf: Array(repeating: offset, count: subCount))
+                let base = out.count
+                out += Array(respelling.utf16)
+                let sub = WordLayout.retokenized(respelling).spans
+                    .map { (base + $0.lowerBound)..<(base + $0.upperBound) }
+                let spans = sub.isEmpty ? [base..<out.count] : sub
+                remap.append(contentsOf: Array(repeating: offset, count: spans.count))
+                spokenSpans.append(contentsOf: spans)
             } else {
-                out += token.text
+                spokenSpans.append(out.count..<(out.count + hi - lo))
                 remap.append(offset)
+                out += units[lo..<hi]
             }
         }
-        // Trailing text after the last token (final punctuation).
-        out += String(sentence[cursor...])
-        return (out, remap)
+        // Trailing text after the last word (final punctuation).
+        out += units[cursor...]
+        return (String(decoding: out, as: UTF16.self), remap, spokenSpans)
     }
 
-    private nonisolated static func identityRemap(for sentence: String) -> [Int] {
-        Array(0..<Tokenizer.tokenize(sentence).count)
+    /// The same for a sentence that is not a chapter fragment (tests, ad-hoc text): its words are
+    /// found by tokenizing it on its own.
+    nonisolated static func substituteForSpeech(
+        entries: [Entry], sentence: String
+    ) -> (text: String, remap: [Int]) {
+        let r = substituteForSpeech(entries: entries, layout: .retokenized(sentence))
+        return (r.text, r.remap)
     }
 
     /// True if the sentence contains any lexicon word (so callers can skip work).

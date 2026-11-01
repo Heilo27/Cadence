@@ -12,9 +12,10 @@ import Foundation
 ///    is ever empty; neighbours of the same kind are then merged.
 ///  - Each piece knows how many word tokens it holds and where they start inside the
 ///    sentence (`firstTokenOffset`), so the highlight maps to the right global token.
-///  - If the piece token counts do not add up to the sentence's (a tokenizer disagreement,
-///    or a partial first sentence after a mid-sentence start whose quote state is unknown),
-///    the sentence is NOT split: one piece, spoken whole, exactly like the old behaviour.
+///  - Words are the sentence's own chapter words (`Sentence.wordSpans`); a piece is never
+///    tokenized on its own. If the piece word counts do not add up to the sentence's (or the
+///    sentence carries no spans), or it is a partial first sentence after a mid-sentence start
+///    whose quote state is unknown, the sentence is NOT split: one piece, spoken whole.
 enum DialogueSplitter {
 
     struct Piece: Equatable {
@@ -27,6 +28,10 @@ enum DialogueSplitter {
         /// True for the last piece of its sentence (the sentence's pause and the
         /// "sentence finished" count belong to it).
         let endsSentence: Bool
+        /// UTF-16 span inside `text` of each of this piece's chapter words (`tokenCount` of them).
+        let wordSpans: [Range<Int>]
+
+        var layout: WordLayout { WordLayout(text: text, spans: wordSpans) }
     }
 
     /// The sentence as one piece (the no-split path). Dialogue only when the whole sentence is
@@ -34,7 +39,7 @@ enum DialogueSplitter {
     static func unsplit(_ sentence: Sentence, scan: QuoteScanner.Scan?) -> Piece {
         let pure = scan.map { $0.hasDialogueWords && !$0.hasNarrationWords } ?? false
         return Piece(text: sentence.text, isDialogue: pure, tokenCount: sentence.tokenCount,
-                     firstTokenOffset: 0, endsSentence: true)
+                     firstTokenOffset: 0, endsSentence: true, wordSpans: sentence.layout.spans)
     }
 
     /// Pieces for `sentence`, always at least one. `scan` is the sentence's quote scan from
@@ -62,19 +67,23 @@ enum DialogueSplitter {
         guard merged.count > 1 else { return [whole] }
 
         let text = sentence.text
-        let sentenceTokens = Tokenizer.tokenize(text)
-        guard sentenceTokens.count == sentence.tokenCount else { return [whole] }
+        let words = sentence.layout.spans
+        guard words.count == sentence.tokenCount else { return [whole] }
 
         var result: [Piece] = []
         var offset = 0
         for (i, m) in merged.enumerated() {
             let pieceText = String(text[m.start..<m.end])
-            let inPiece = sentenceTokens.filter { $0.range.lowerBound >= m.start && $0.range.lowerBound < m.end }.count
-            // The piece must tokenize to the same words it holds inside the sentence.
-            guard inPiece > 0, Tokenizer.tokenize(pieceText).count == inPiece else { return [whole] }
-            result.append(Piece(text: pieceText, isDialogue: m.isDialogue, tokenCount: inPiece,
-                                firstTokenOffset: offset, endsSentence: i == merged.count - 1))
-            offset += inPiece
+            // The words that start inside this piece, positioned from its own start.
+            let lo = text.utf16.distance(from: text.startIndex, to: m.start)
+            let hi = text.utf16.distance(from: text.startIndex, to: m.end)
+            let spans = words.filter { $0.lowerBound >= lo && $0.lowerBound < hi }
+                .map { ($0.lowerBound - lo)..<(min($0.upperBound, hi) - lo) }
+            guard !spans.isEmpty else { return [whole] }
+            result.append(Piece(text: pieceText, isDialogue: m.isDialogue, tokenCount: spans.count,
+                                firstTokenOffset: offset, endsSentence: i == merged.count - 1,
+                                wordSpans: spans))
+            offset += spans.count
         }
         guard offset == sentence.tokenCount else { return [whole] }
         return result
