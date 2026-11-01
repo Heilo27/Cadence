@@ -32,7 +32,7 @@ enum SentenceChunker {
     /// including one that `.bySentences` reports as its own whitespace-only fragment.
     static func sentences(text: String, tokens: [WordToken], from startTokenIndex: Int) -> [Sentence] {
         guard startTokenIndex >= 0, startTokenIndex < tokens.count else { return [] }
-        let startOffset = tokens[startTokenIndex].range.lowerBound
+        let startOffset = openerStart(before: tokens[startTokenIndex].range.lowerBound, in: text)
         let slice = String(text[startOffset...])
 
         var fragments: [(text: String, count: Int)] = []
@@ -49,10 +49,24 @@ enum SentenceChunker {
                 if let last = fragments.last, shouldMerge(previous: last.text + skipped, next: sentence) {
                     fragments[fragments.count - 1] = (last.text + skipped + sentence, last.count + count)
                 } else {
-                    fragments.append((sentence, count))
+                    // A lone mark with no words ("“", "(", ")") is spoken text, so it travels
+                    // with a sentence: a closer with the one before, an opener with the next.
+                    var next = sentence
+                    if hasMarks(skipped) {
+                        if startsWithCloser(skipped), let last = fragments.last {
+                            fragments[fragments.count - 1] = (last.text + skipped, last.count)
+                        } else {
+                            next = skipped + sentence
+                        }
+                    }
+                    fragments.append((next, count))
                 }
                 skipped = ""
             }
+        }
+        // Marks left over at the very end of the text close the last sentence.
+        if hasMarks(skipped), let last = fragments.last {
+            fragments[fragments.count - 1] = (last.text + skipped, last.count)
         }
 
         var result: [Sentence] = []
@@ -69,13 +83,40 @@ enum SentenceChunker {
         return result
     }
 
+    // MARK: Lone marks
+
+    /// Where the slice starts: the start token, plus any opening marks glued to its front
+    /// (`“Come`, `(See`). The tokenizer only sees words, so without this a chunk that opens
+    /// on a quote loses it and the closing quote reads as stray.
+    private static func openerStart(before start: String.Index, in text: String) -> String.Index {
+        var i = start
+        while i > text.startIndex {
+            let prev = text.index(before: i)
+            guard SentenceBoundary.openers.contains(text[prev]) else { break }
+            i = prev
+        }
+        // Only when the marks stand at the front of a word, not inside one ("rock'n'roll").
+        if i < start, i > text.startIndex, !text[text.index(before: i)].isWhitespace { return start }
+        return i
+    }
+
+    /// True when the skipped text holds a quote or bracket mark. Anything else that has no
+    /// words (a scene-break glyph, a rule) is not spoken and stays dropped.
+    private static func hasMarks(_ s: String) -> Bool {
+        s.contains(where: { SentenceBoundary.openers.contains($0) || SentenceBoundary.closers.contains($0) })
+    }
+
+    private static func startsWithCloser(_ s: String) -> Bool {
+        s.first(where: { !$0.isWhitespace }).map(SentenceBoundary.closers.contains) ?? false
+    }
+
     // MARK: Merge rules
 
     static func shouldMerge(previous: String, next: String) -> Bool {
         // A blank line between them (paragraph, heading, dinkus) is a real boundary.
         // A lone newline is just source hard-wrapping inside a paragraph.
         let joint = String(previous.reversed().prefix(while: { $0.isWhitespace })) + next.prefix(while: { $0.isWhitespace })
-        if isBlankLine(joint) { return false }
+        if SentenceBoundary.hasBlankLine(joint) { return false }
 
         let lastWord = previous.split(whereSeparator: { $0.isWhitespace }).last.map(String.init)
         if lastWord == HTMLText.sceneBreak { return false }
@@ -104,13 +145,9 @@ enum SentenceChunker {
     static func boundary(after sentence: String, gap: Substring?) -> PauseShaper.Boundary {
         if let gap {
             if gap.contains(HTMLText.sceneBreak) { return .scene }
-            if isBlankLine(gap) { return .paragraph }
+            if SentenceBoundary.hasBlankLine(gap) { return .paragraph }
         }
         return endsWithTerminalPunctuation(sentence) ? .sentence : .none
-    }
-
-    private static func isBlankLine<S: StringProtocol>(_ s: S) -> Bool {
-        s.range(of: "\n[ \\t]*\n", options: .regularExpression) != nil
     }
 
     private static let terminals: Set<Character> = [".", "!", "?", "\u{2026}"]

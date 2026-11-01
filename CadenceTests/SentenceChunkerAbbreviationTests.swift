@@ -18,7 +18,9 @@ struct SentenceChunkerAbbreviationTests {
     // MARK: Honorifics, initials, acronyms
 
     @Test func honorificsDoNotSplit() {
-        for title in ["Mr.", "Mrs.", "Ms.", "Dr.", "Prof.", "St.", "Mt.", "Jr.", "Sr."] {
+        // "Jr." and "Sr." are suffixes, not titles: before a capital they end the sentence
+        // (SpeechEdgeTests.suffixesEndTheSentenceBeforeACapital).
+        for title in ["Mr.", "Mrs.", "Ms.", "Dr.", "Prof.", "St.", "Mt."] {
             let s = chunk("He met \(title) Weasley at noon. It was fine.")
             #expect(s.count == 2, "\(title) split the sentence")
             #expect(s[0].text.contains("\(title) Weasley"))

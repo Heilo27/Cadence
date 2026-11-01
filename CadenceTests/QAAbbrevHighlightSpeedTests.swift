@@ -330,7 +330,7 @@ struct QASpeedTests {
     }
 }
 
-// MARK: - Re-bake: promptVersion 6 invalidates old bakes exactly once
+// MARK: - Re-bake: promptVersion 7 invalidates old bakes exactly once
 
 @MainActor
 struct QARebakeTests {
@@ -339,32 +339,32 @@ struct QARebakeTests {
         URL.prosodyDirectory.appendingPathComponent("\(id.uuidString)\(suffix).json")
     }
 
-    /// OC-RB-01. A v5 cache is dropped on the first v6 open; what is baked afterwards survives
+    /// OC-RB-01. A v6 cache is dropped on the first v7 open; what is baked afterwards survives
     /// the next open (not invalidated twice).
-    /// given a v5 file with a baked sentence / when v6 opens, bakes, flushes, and reopens /
-    /// then the old sentence is a miss once, the new one is a hit, the v5 file is gone.
-    /// Red if: the version stays 5 (old bake still hits), or v6 deletes its own file on open.
-    @Test func v5InvalidatedOnceThenV6Persists() async throws {
+    /// given a v6 file with a baked sentence / when v7 opens, bakes, flushes, and reopens /
+    /// then the old sentence is a miss once, the new one is a hit, the v6 file is gone.
+    /// Red if: the version stays 6 (old bake still hits), or v7 deletes its own file on open.
+    @Test func v6InvalidatedOnceThenV7Persists() async throws {
         let id = UUID()
         let seed = ProsodyStore(bookID: id)
         await seed.store(ssml: "<speak>Mr. Smith left.</speak>", for: "Mr.")
         await seed.flush()
-        let payload = try Data(contentsOf: file(id, "-v6"))
-        try FileManager.default.removeItem(at: file(id, "-v6"))
-        try payload.write(to: file(id, "-v5"))
+        let payload = try Data(contentsOf: file(id, "-v7"))
+        try FileManager.default.removeItem(at: file(id, "-v7"))
+        try payload.write(to: file(id, "-v6"))
 
         let first = ProsodyStore(bookID: id)
         #expect(!(await first.contains("Mr.")))
-        #expect(!FileManager.default.fileExists(atPath: file(id, "-v5").path))
+        #expect(!FileManager.default.fileExists(atPath: file(id, "-v6").path))
 
         await first.store(ssml: "<speak>Mr. Smith left.</speak>", for: "Mr. Smith left.")
         await first.flush()
-        #expect(FileManager.default.fileExists(atPath: file(id, "-v6").path))
+        #expect(FileManager.default.fileExists(atPath: file(id, "-v7").path))
 
         let second = ProsodyStore(bookID: id)
         #expect(await second.contains("Mr. Smith left."))
         #expect(!(await second.contains("Mr.")))
-        #expect(FileManager.default.fileExists(atPath: file(id, "-v6").path))
+        #expect(FileManager.default.fileExists(atPath: file(id, "-v7").path))
         await second.discard()
     }
 }

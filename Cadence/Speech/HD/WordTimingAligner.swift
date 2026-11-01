@@ -16,6 +16,7 @@ struct TimedToken: Equatable {
         let glued = gap.prefix(while: { !$0.isWhitespace })
         let rest = gap.dropFirst(glued.count).drop(while: { $0.isWhitespace })
         let periodIsInWord = glued.hasPrefix(".") && !glued.hasPrefix("..")
+            && !SentenceBoundary.isHardBreak(gap)   // the chunker always cuts at a paragraph or scene break
             && (gap.count == glued.count   // "R" "." "A": no space, mid-word
                 || SentenceBoundary.isAbbreviationPeriod(word: before + glued, next: rest + after))
         var weight = 0.0

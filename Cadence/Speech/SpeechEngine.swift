@@ -1,10 +1,9 @@
 import Foundation
 
 /// Which word is currently being spoken, reported continuously so the reader UI
-/// can highlight it. `characterRange` is relative to the spoken chapter text.
+/// can highlight it. `tokenIndex` is the word's index in the chapter's token list.
 struct SpokenWord: Equatable {
     let tokenIndex: Int
-    let characterRange: Range<Int>
 }
 
 enum VoiceGender: String, CaseIterable, Identifiable {
@@ -45,7 +44,6 @@ protocol SpeechEngine: AnyObject {
     /// Resume from exactly where pause() halted (buffered utterances intact).
     func resume()
     func stop()
-    func setRate(_ rate: Double)
     /// Release the shared audio session (and the Now Playing slot) when the user
     /// stops reading and leaves — we shouldn't hold it indefinitely.
     func deactivateAudioSession()

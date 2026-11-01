@@ -178,7 +178,12 @@ enum PauseShaper {
             let lo = run.startIndex + breathMargin, hi = run.endIndex - breathMargin
             guard lo < hi else { return }
             let mid = (run.startIndex + run.endIndex) / 2
-            let candidates = (lo..<hi).filter { breathBefore.contains(core(pieces[run[$0]].text).lowercased()) }
+            // A period inside a run belongs to an abbreviation (a real end would have split the
+            // run), and a breath straight after one sounds like a stumble.
+            let candidates = (lo..<hi).filter {
+                breathBefore.contains(core(pieces[run[$0]].text).lowercased())
+                    && !core(pieces[run[$0 - 1]].text).hasSuffix(".")
+            }
             guard let best = candidates.min(by: { abs($0 - mid) < abs($1 - mid) }) else { return }
             insertBefore.append(run[best])
             split(run[run.startIndex..<best])

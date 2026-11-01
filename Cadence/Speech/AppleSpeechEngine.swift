@@ -246,7 +246,6 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
         produceCursor = 0
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
     }
-    func setRate(_ rate: Double) { baseRate = rate }
 
     func deactivateAudioSession() {
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
@@ -325,9 +324,7 @@ extension AppleSpeechEngine: AVSpeechSynthesizerDelegate {
             if !self.didBegin { self.didBegin = true; self.onDidBeginAudio?() }
             guard let ctx = self.contexts[key],
                   let global = Self.globalToken(forNSRange: characterRange, in: ctx) else { return }
-            let lower = characterRange.location
-            let upper = characterRange.location + characterRange.length
-            self.onWord?(SpokenWord(tokenIndex: global, characterRange: lower..<upper))
+            self.onWord?(SpokenWord(tokenIndex: global))
         }
     }
 
