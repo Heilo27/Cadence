@@ -180,14 +180,18 @@ struct ReaderSettingsSheet: View {
                 } label: {
                     Label("Delete downloaded voice", systemImage: "trash")
                 }
+                // `presenting:` keeps the confirmation alive across the binding being cleared by the
+                // dialog's own dismissal, so Delete Voice always deletes and Cancel never does.
                 .confirmationDialog("Delete the HD voice?", isPresented: Binding(get: { hdVoiceDeletion.isPending },
                                                          set: { if !$0 { hdVoiceDeletion.cancel() } }),
-                                    titleVisibility: .visible) {
+                                    titleVisibility: .visible,
+                                    presenting: hdVoiceDeletion.item) { _ in
                     Button("Delete Voice", role: .destructive) {
-                        if hdVoiceDeletion.confirm() != nil { session.deleteHDVoice() }
+                        _ = hdVoiceDeletion.confirm()
+                        session.deleteHDVoice()
                     }
                     Button("Cancel", role: .cancel) { hdVoiceDeletion.cancel() }
-                } message: {
+                } message: { _ in
                     Text("This removes the ~400 MB download. Cadence uses the standard voice until you download it again.")
                 }
             }

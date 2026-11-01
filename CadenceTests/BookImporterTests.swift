@@ -196,6 +196,30 @@ struct BookImporterTests {
         #expect(box.fileCount(box.books) == 1)
     }
 
+    /// Two byte-identical files that are NOT books, imported at the same time: nothing is in the library, so
+    /// neither may be reported as "already in your library". Each names its own file and the real reason.
+    @Test func identicalInvalidFilesImportedAtOnceEachReportTheirOwnError() async throws {
+        let box = try Sandbox()
+        let junk = Data("definitely not an epub".utf8)
+        let a = try box.write(junk, named: "first.epub", in: box.elsewhere)
+        let b = try box.write(junk, named: "second.epub", in: box.elsewhere)
+        let importer = box.importer()
+        let context = box.context
+
+        let t1 = Task { await importer.importURLs([a], context: context) }
+        let t2 = Task { await importer.importURLs([b], context: context) }
+        await t1.value
+        await t2.value
+
+        let alert = try #require(importer.alert)
+        #expect(alert.title == ImportAlert.failureTitle)
+        #expect(!alert.message.contains("already in your library"), "nothing is in the library: \(alert.message)")
+        #expect(alert.message.contains("first.epub"))
+        #expect(alert.message.contains("second.epub"))
+        #expect(try box.bookCount() == 0)
+        #expect(box.fileCount(box.books) == 0)
+    }
+
     // MARK: Library Settings defaults reach a new book (W5)
 
     @Test func newlyImportedBookStartsFromTheLibrarySettingsDefaults() async throws {

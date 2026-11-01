@@ -57,6 +57,15 @@ struct ReaderContainerView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { session?.saveProgress(throttled: false) }
         }
+        // The library store is swapped when the device unlocks (stand-in -> real). The open book
+        // must follow it, or the reader keeps saving into the discarded store. If the new store
+        // does not have this book, close the reader rather than pretend to save.
+        .onChange(of: ObjectIdentifier(context.container)) { _, _ in
+            if let session, !session.rebind(to: context) {
+                session.stopAudio()
+                dismiss()
+            }
+        }
     }
 
 }

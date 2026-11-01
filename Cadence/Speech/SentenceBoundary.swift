@@ -101,7 +101,8 @@ enum SentenceBoundary {
     /// Whitespace positions inside `text` where Apple's `.bySentences` kept two
     /// sentences together but the first ends in an initial-shaped period followed by
     /// a sentence starter ("So did I. He left.", "Plan B. He left."), or in an abbreviation
-    /// that ends a sentence before a capital ("John Smith Jr. He left."). Each index is
+    /// that ends a sentence before a capital ("John Smith Jr. He left."), or in any word whose period
+    /// is not an abbreviation's and is followed by a digit ("He said no. 4 men left."). Each index is
     /// where the next sentence begins.
     static func missedSplitPoints(in text: String) -> [String.Index] {
         var points: [String.Index] = []
@@ -118,11 +119,16 @@ enum SentenceBoundary {
                 var e = k
                 while e < text.endIndex, !text[e].isWhitespace { e = text.index(after: e) }
                 let next = String(text[k..<e])
-                if let body = abbreviationBody(of: word),
-                   isInitial(body) || isDottedAcronym(body) || continueBeforeLowercase.contains(body.lowercased()),
-                   !isAbbreviationPeriod(word: word, next: next),
-                   firstLetter(of: next)?.isUppercase == true {
-                    points.append(k)
+                if let body = abbreviationBody(of: word), !isAbbreviationPeriod(word: word, next: next) {
+                    let startsSentence = firstLetter(of: next)?.isUppercase == true
+                    if startsSentence,
+                       isInitial(body) || isDottedAcronym(body) || continueBeforeLowercase.contains(body.lowercased()) {
+                        points.append(k)
+                    } else if startsWithDigit(next) {
+                        // An ordinary word's period before a digit ("He said no. 4 men left.") ends the
+                        // sentence, as the aligner's pause already says; Apple does not split before a digit.
+                        points.append(k)
+                    }
                 }
             }
             i = j

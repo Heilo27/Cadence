@@ -299,11 +299,13 @@ struct QAImporterReverify {
         let dup = ImportAlert(title: "Already in Your Library", message: "D")
         let merged = locked.merged(with: dup)
         #expect(merged.message == "L\nD")
-        // KNOWN DEFECT (Minor): BookImporter.swift merged(with:) falls to the failure title when two non-failure titles differ.
-        // withKnownIssue keeps the suite green today and goes red the moment the defect is fixed (then drop the wrapper).
-        withKnownIssue("merged locked+duplicate notice is titled as a failure") {
-            #expect(merged.title != "Couldn\u{2019}t Import", "no failure occurred, so the merged title must not say one did")
-        }
+        #expect(merged.title == LibraryWriteAccess.readOnlyTitle, "the locked notice keeps its own title")
+        #expect(merged.title != "Couldn\u{2019}t Import", "no failure occurred, so the merged title must not say one did")
+        // Either order, and a failure still wins.
+        #expect(dup.merged(with: locked).title == LibraryWriteAccess.readOnlyTitle)
+        let failure = ImportAlert(title: ImportAlert.failureTitle, message: "F")
+        #expect(locked.merged(with: failure).title == ImportAlert.failureTitle)
+        #expect(failure.merged(with: locked).title == ImportAlert.failureTitle)
     }
 }
 
@@ -358,6 +360,41 @@ struct QAReaderReverify {
         #expect(book.progress?.wordIndex == 9)
         #expect(book.progress?.speechRate == 1.5)
         #expect(book.progress?.voiceGender == VoiceGender.male.rawValue)
+    }
+
+    /// W3. The library store is swapped (stand-in -> real) while a session is open. The session must write to the
+    /// real store's copy of the book, not the discarded stand-in's, so the "will save again" promise is true.
+    @Test func aSessionSpanningTheStoreSwapSavesIntoTheRealStore() async throws {
+        let (s, standInBook, standInCtx, access, cleanup) = try await make(readOnly: true)
+        defer { cleanup() }
+        let real = try ModelContainer(for: Schema([Book.self, ReadingProgress.self, Bookmark.self]),
+                                      configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let realBook = Book(id: standInBook.id, title: "RO", author: "A", storedFilename: standInBook.storedFilename)
+        real.mainContext.insert(realBook)
+        try real.mainContext.save()
+
+        access.setReadOnly(false)
+        #expect(s.rebind(to: real.mainContext), "the book exists in the real store")
+        s.noteSilentScroll(toWord: 9)
+
+        #expect(realBook.progress?.wordIndex == 9, "saved into the real store")
+        #expect(standInBook.progress == nil)
+        #expect(!standInCtx.hasChanges, "the stand-in is not written after the swap")
+        #expect(s.book === realBook)
+    }
+
+    /// W3. If the real store does not have the open book, the session says so and writes nowhere.
+    @Test func aSessionWhoseBookIsMissingFromTheRealStoreWritesNothing() async throws {
+        let (s, standInBook, standInCtx, access, cleanup) = try await make(readOnly: true)
+        defer { cleanup() }
+        let real = try ModelContainer(for: Schema([Book.self, ReadingProgress.self, Bookmark.self]),
+                                      configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        access.setReadOnly(false)
+        #expect(!s.rebind(to: real.mainContext))
+        s.noteSilentScroll(toWord: 9)
+        #expect(try real.mainContext.fetchCount(FetchDescriptor<ReadingProgress>()) == 0)
+        #expect(standInBook.progress == nil)
+        #expect(!standInCtx.hasChanges)
     }
 
     /// Going read-only again while a session is open (access can flip either way) stops writes at once.

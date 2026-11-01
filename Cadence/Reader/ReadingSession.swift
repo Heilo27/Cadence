@@ -9,8 +9,11 @@ import UIKit
 @MainActor
 @Observable
 final class ReadingSession {
-    let book: Book
-    private let context: ModelContext
+    /// Re-pointed by `rebind(to:)` when the library store is swapped under an open session.
+    private(set) var book: Book
+    private var context: ModelContext
+    /// The store was swapped and this book is not in the new one: nothing is written anywhere.
+    private var storeLost = false
     private let library: LibraryStore
 
     // Parsed content (loaded off the main actor on open).
@@ -596,9 +599,35 @@ final class ReadingSession {
     private var lastSave = Date.distantPast
 
     /// True while the library is the read-only stand-in; position and settings are not being saved.
-    var isReadOnly: Bool { library.access.isReadOnly }
-    /// What the reader tells the user while `isReadOnly`; nil otherwise.
-    var readOnlyNotice: String? { isReadOnly ? LibraryWriteAccess.readOnlyReaderNotice : nil }
+    var isReadOnly: Bool { library.access.isReadOnly || storeLost }
+    /// What the reader tells the user while the library is locked; nil otherwise.
+    var readOnlyNotice: String? { library.access.isReadOnly ? LibraryWriteAccess.readOnlyReaderNotice : nil }
+
+    /// The library store was replaced (the read-only stand-in gave way to the real one) while this
+    /// session was open. The open book and the context must be the new store's, or every save from
+    /// here on lands in the discarded store and the "will save again" promise is false.
+    /// Returns false, and stops all writes, when the new store does not have this book.
+    @discardableResult
+    func rebind(to newContext: ModelContext) -> Bool {
+        let id = book.id
+        var descriptor = FetchDescriptor<Book>(predicate: #Predicate { $0.id == id })
+        descriptor.fetchLimit = 1
+        do {
+            guard let found = try newContext.fetch(descriptor).first else {
+                Log.reader.error("Store swap: the open book is not in the new library; reader stops saving")
+                storeLost = true
+                return false
+            }
+            book = found
+            context = newContext
+            storeLost = false
+            return true
+        } catch {
+            Log.reader.error("Store swap: could not look up the open book: \(error.localizedDescription, privacy: .public)")
+            storeLost = true
+            return false
+        }
+    }
 
     /// Persist position + presentation. Throttled saves (fired per spoken word)
     /// coalesce to at most one write/second; unthrottled saves (page turns,

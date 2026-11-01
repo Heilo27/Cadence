@@ -95,8 +95,12 @@ enum SentenceChunker {
             guard SentenceBoundary.openers.contains(text[prev]) else { break }
             i = prev
         }
-        // Only when the marks stand at the front of a word, not inside one ("rock'n'roll").
-        if i < start, i > text.startIndex, !text[text.index(before: i)].isWhitespace { return start }
+        // Only when the marks stand at the front of a word, not inside one ("rock'n'roll"). Space,
+        // a dash or other punctuation before them ("said\u{2014}\"Go") is a front.
+        if i < start, i > text.startIndex {
+            let before = text[text.index(before: i)]
+            if before.isLetter || before.isNumber { return start }
+        }
         return i
     }
 

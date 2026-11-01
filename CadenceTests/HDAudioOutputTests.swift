@@ -80,9 +80,11 @@ private final class Rig {
     let output: AVAudioEngineHDOutput
     var errors: [String] = []
 
-    init(center: NotificationCenter = NotificationCenter()) throws {
+    init(center: NotificationCenter = NotificationCenter(),
+         retryDelay: Duration = .seconds(1), maxRetries: Int = 5) throws {
         self.center = center
-        output = AVAudioEngineHDOutput(backend: backend, notificationCenter: center)
+        output = AVAudioEngineHDOutput(backend: backend, notificationCenter: center,
+                                       restartRetryDelay: retryDelay, maxRestartRetries: maxRetries)
         output.onError = { [unowned self] in errors.append($0) }
         try output.prepare(sampleRate: 24_000)
     }
@@ -446,6 +448,61 @@ extension HDAudioOutputTests {
         #expect(await waitUntil { r.backend.isEngineRunning })
         #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
         #expect(r.errors.isEmpty)
+    }
+
+    // RV-m2. The interruption codes only mean "someone else holds the audio" in the OSStatus domain.
+    @Test func anInterruptionCodeInAnotherDomainIsNotAnInterruption() {
+        let code = AVAudioSession.ErrorCode.insufficientPriority.rawValue
+        #expect(AVAudioEngineHDOutput.isInterruptionError(NSError(domain: NSOSStatusErrorDomain, code: code)))
+        #expect(!AVAudioEngineHDOutput.isInterruptionError(NSError(domain: NSCocoaErrorDomain, code: code)))
+        #expect(!AVAudioEngineHDOutput.isInterruptionError(NSError(domain: "com.example.other", code: code)))
+    }
+
+    // RV-m1. given: a restart refused like an interruption, but no `.began` ever arrived (nothing will
+    // post an end), then the system lets go. then: the output retries on its own and resumes at the kept frame.
+    @Test func aRefusedRestartWithNoInterruptionNotificationRetriesByItself() async throws {
+        let r = try Rig(retryDelay: .milliseconds(20))
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(300)
+        _ = r.output.playedFrames
+        r.backend.engineDown()
+        r.backend.startError = interruptionError
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(r.backend.isEngineRunning == false)
+        #expect(r.errors.isEmpty, "still retrying, not yet a failure")
+
+        r.backend.startError = nil
+        #expect(await waitUntil { r.backend.isEngineRunning })
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+        #expect(r.errors.isEmpty)
+    }
+
+    // RV-m1. given: the refusal never clears. then: it does not stay silent until a watchdog; after the
+    // bounded retries it reports once, which is what makes the session fall back to Apple.
+    @Test func aRefusalThatNeverClearsFallsBackAfterBoundedRetries() async throws {
+        let r = try Rig(retryDelay: .milliseconds(10), maxRetries: 3)
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.engineDown()
+        r.backend.startError = interruptionError
+        r.postConfigurationChange()
+        #expect(await waitUntil { !r.errors.isEmpty })
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(r.errors.count == 1, "reported once, then the retries stop")
+    }
+
+    // RV-m1. An interruption that really began holds the retry: nothing restarts until it ends.
+    @Test func theRetryWaitsOutARealInterruption() async throws {
+        let r = try Rig(retryDelay: .milliseconds(10), maxRetries: 3)
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.postInterruption(began: true)
+        r.backend.engineDown()
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(r.backend.isEngineRunning == false)
+        #expect(r.errors.isEmpty)
+        r.postInterruption(began: false)
+        #expect(await waitUntil { r.backend.isEngineRunning })
     }
 
     // OC-RV-3a. given: 2000 frames enqueued as two 1000-frame sentences, listener at p, engine lost.

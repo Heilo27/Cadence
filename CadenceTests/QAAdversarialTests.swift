@@ -425,14 +425,14 @@ struct QAPromptVersionTests {
 
     /// OC-PV-01. the version is 7 and the live cache file is named for it.
     /// Red if: promptVersion changes without the cache key changing, or the name drops it.
-    @Test func versionSevenFileName() async {
+    @Test func versionEightFileName() async {
         let id = UUID()
         let store = ProsodyStore(bookID: id)
         await store.store(ssml: "<speak>x y</speak>", for: "x y")
         await store.flush()
-        #expect(ProsodyStore.promptVersion == 7)
-        #expect(FileManager.default.fileExists(atPath: file(id, "-v7").path))
-        #expect(!FileManager.default.fileExists(atPath: file(id, "-v6").path))
+        #expect(ProsodyStore.promptVersion == 8)
+        #expect(FileManager.default.fileExists(atPath: file(id, "-v8").path))
+        #expect(!FileManager.default.fileExists(atPath: file(id, "-v7").path))
     }
 
     /// OC-PV-02. a poisoned v4 cache is NOT loaded and is deleted; same for v1-v3 and unversioned.
@@ -443,15 +443,15 @@ struct QAPromptVersionTests {
         let seed = ProsodyStore(bookID: id)
         await seed.store(ssml: "<speak>poisoned plain</speak>", for: "Poisoned sentence.")
         await seed.flush()
-        let payload = try Data(contentsOf: file(id, "-v7"))
-        try FileManager.default.removeItem(at: file(id, "-v7"))
-        for suffix in ["", "-v1", "-v2", "-v3", "-v4", "-v5", "-v6"] {
+        let payload = try Data(contentsOf: file(id, "-v8"))
+        try FileManager.default.removeItem(at: file(id, "-v8"))
+        for suffix in ["", "-v1", "-v2", "-v3", "-v4", "-v5", "-v6", "-v7"] {
             try payload.write(to: file(id, suffix))
         }
 
         let fresh = ProsodyStore(bookID: id)
         #expect(!(await fresh.contains("Poisoned sentence.")))
-        for suffix in ["", "-v1", "-v2", "-v3", "-v4", "-v5", "-v6"] {
+        for suffix in ["", "-v1", "-v2", "-v3", "-v4", "-v5", "-v6", "-v7"] {
             #expect(!FileManager.default.fileExists(atPath: file(id, suffix).path), "stale file \(suffix) survived")
         }
     }
@@ -463,7 +463,7 @@ struct QAPromptVersionTests {
         let seed = ProsodyStore(bookID: other)
         await seed.store(ssml: "<speak>k l</speak>", for: "k l")
         await seed.flush()
-        let payload = try Data(contentsOf: file(other, "-v7"))
+        let payload = try Data(contentsOf: file(other, "-v8"))
         try payload.write(to: file(other, "-v4"))
 
         _ = ProsodyStore(bookID: mine)

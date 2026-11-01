@@ -168,16 +168,28 @@ final class AVAudioEngineHDOutput: HDAudioOutput {
     // Removed from `deinit`, which is nonisolated (same pattern as `AudioSessionEventMonitor`).
     nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
 
+    /// How long to wait before asking again after a restart the system refused as if the audio
+    /// were busy, and how many times to ask before reporting it.
+    private let restartRetryDelay: Duration
+    private let maxRestartRetries: Int
+    private var restartAttempts = 0
+    nonisolated(unsafe) private var retryTask: Task<Void, Never>?
+
     init(backend: HDPlaybackBackend = SystemHDPlaybackBackend(),
-         notificationCenter: NotificationCenter = .default) {
+         notificationCenter: NotificationCenter = .default,
+         restartRetryDelay: Duration = .seconds(1),
+         maxRestartRetries: Int = 5) {
         self.backend = backend
         center = notificationCenter
+        self.restartRetryDelay = restartRetryDelay
+        self.maxRestartRetries = maxRestartRetries
     }
 
     /// Without this the notification centre keeps the observer blocks alive after the output
     /// is gone, until the next `deactivateAudioSession` that may never come.
     deinit {
         observers.forEach { center.removeObserver($0) }
+        retryTask?.cancel()
     }
 
     private var enqueuedFrames = 0
@@ -271,6 +283,7 @@ final class AVAudioEngineHDOutput: HDAudioOutput {
         paused = false
         playing = false
         needsRebuild = false
+        cancelRestartRetry()
     }
 
     func deactivateAudioSession() {
@@ -308,15 +321,22 @@ final class AVAudioEngineHDOutput: HDAudioOutput {
             try backend.activateSession()
             try backend.startEngine()
         } catch {
-            if Self.isInterruptionError(error) {   // `interrupted` was ruled out by the guard above
+            // `interrupted` was ruled out by the guard above, so no `.ended` notification is coming
+            // for this refusal: ask again by ourselves a bounded number of times, then report.
+            if Self.isInterruptionError(error), restartAttempts < maxRestartRetries {
+                restartAttempts += 1
                 needsRebuild = true
-                Log.speech.notice("HD.output: engine restart deferred, audio is interrupted: \(error.localizedDescription, privacy: .public)")
+                scheduleRestartRetry()
+                Log.speech.notice("HD.output: engine restart refused as busy, retry \(self.restartAttempts) of \(self.maxRestartRetries): \(error.localizedDescription, privacy: .public)")
             } else {
+                cancelRestartRetry()
+                needsRebuild = false
                 onError?("Audio engine would not restart: \(error.localizedDescription)")
             }
             return
         }
         needsRebuild = false
+        cancelRestartRetry()
         // Always put the unplayed backlog back, so it plays instead of being repeated or lost.
         for chunk in backlog.remaining(from: resumeAt) { backend.schedule(chunk) }
         // With nothing left to play the player stays idle (`playing` false), and the next
@@ -328,10 +348,29 @@ final class AVAudioEngineHDOutput: HDAudioOutput {
         Log.speech.notice("HD.output: engine rebuilt at frame \(resumeAt)")
     }
 
-    /// Session errors the system returns while another app holds the audio (a call, Siri).
+    private func scheduleRestartRetry() {
+        retryTask?.cancel()
+        let delay = restartRetryDelay
+        retryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.retryTask = nil
+            if self.needsRebuild { self.rebuildEngine() }
+        }
+    }
+
+    private func cancelRestartRetry() {
+        retryTask?.cancel()
+        retryTask = nil
+        restartAttempts = 0
+    }
+
+    /// Session errors the system returns while another app holds the audio (a call, Siri). They
+    /// are OSStatus codes; the same number in another domain is some other error.
     static func isInterruptionError(_ error: Error) -> Bool {
         let ns = error as NSError
-        guard let code = AVAudioSession.ErrorCode(rawValue: ns.code) else { return false }
+        guard ns.domain == NSOSStatusErrorDomain,
+              let code = AVAudioSession.ErrorCode(rawValue: ns.code) else { return false }
         return [.insufficientPriority, .cannotInterruptOthers, .isBusy].contains(code)
     }
 
