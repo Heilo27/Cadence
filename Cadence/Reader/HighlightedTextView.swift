@@ -15,6 +15,20 @@ struct HighlightedTextView: View {
     let highlightedTokenIndex: Int
     let settings: ReaderSettings
     let onTapWord: (Int) -> Void
+    /// Called (debounced) with the first word of the top visible paragraph after the reader scrolls
+    /// while narration is stopped, so the place survives closing the book.
+    var onVisibleTopWord: ((Int) -> Void)?
+
+    /// Top visible paragraph id, driven by the scroll view.
+    @State private var topParagraphID: Int?
+    /// The word last reported from scrolling, so the resulting highlight change does not scroll back.
+    @State private var lastReportedWord: Int?
+    /// How long the scroll must rest before its position is reported.
+    static let scrollReportDelay: Duration = .milliseconds(400)
+
+    /// Splitting a chapter is O(chapter); the cache does it once per chapter, not per spoken word.
+    @State private var paragraphCache = ParagraphCache()
+    private var paragraphs: [Paragraph] { paragraphCache.paragraphs(for: chapter) }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -30,12 +44,24 @@ struct HighlightedTextView: View {
                         .id(para.id)
                     }
                 }
+                .scrollTargetLayout()
                 .padding(.horizontal, settings.margin)
                 .padding(.vertical, 32)
             }
+            .scrollPosition(id: $topParagraphID, anchor: .top)
+            .task(id: topParagraphID) {
+                guard let id = topParagraphID, let report = onVisibleTopWord else { return }
+                try? await Task.sleep(for: Self.scrollReportDelay)
+                guard !Task.isCancelled,
+                      let word = paragraphs.first(where: { $0.id == id && !$0.tokens.isEmpty })?.firstID
+                        ?? paragraphs.first(where: { $0.id > id && !$0.tokens.isEmpty })?.firstID
+                else { return }
+                lastReportedWord = word
+                report(word)
+            }
             .background(settings.theme.background.ignoresSafeArea())
             .onChange(of: highlightedTokenIndex) { _, newValue in
-                guard settings.autoScroll, newValue >= 0,
+                guard settings.autoScroll, newValue >= 0, newValue != lastReportedWord,
                       let para = paragraph(containing: newValue) else { return }
                 withAnimation(.easeInOut(duration: 0.35)) {
                     proxy.scrollTo(para.id, anchor: .center)
@@ -71,7 +97,7 @@ struct HighlightedTextView: View {
     ///   2. A scene-break line (`⁂`) isn't a "word" to the tokenizer, so a
     ///      token-driven walk dropped it entirely. Text-driven, it survives as its
     ///      own (token-less) paragraph and renders as a centered break.
-    private var paragraphs: [Paragraph] {
+    static func paragraphs(for chapter: Chapter) -> [Paragraph] {
         let text = chapter.plainText
         let tokens = chapter.words
         var result: [Paragraph] = []
@@ -113,6 +139,23 @@ struct HighlightedTextView: View {
 
     private func paragraph(containing tokenID: Int) -> Paragraph? {
         paragraphs.first { $0.contains(tokenID) }
+    }
+}
+
+/// Remembers the paragraph split of the chapter being shown. A reference type held in `@State`,
+/// so filling it during `body` does not itself trigger another render.
+final class ParagraphCache {
+    private var chapterID: UUID?
+    private var cached: [HighlightedTextView.Paragraph] = []
+    /// How many times a chapter was actually split (for tests).
+    private(set) var splitCount = 0
+
+    func paragraphs(for chapter: Chapter) -> [HighlightedTextView.Paragraph] {
+        if chapterID == chapter.id { return cached }
+        cached = HighlightedTextView.paragraphs(for: chapter)
+        chapterID = chapter.id
+        splitCount += 1
+        return cached
     }
 }
 

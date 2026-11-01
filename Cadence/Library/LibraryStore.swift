@@ -7,16 +7,7 @@ import Observation
 @MainActor
 @Observable
 final class LibraryStore {
-    /// Global fallback presentation defaults, applied to new books.
-    var defaultTheme: ReaderTheme {
-        didSet { UserDefaults.standard.set(defaultTheme.rawValue, forKey: "defaultTheme") }
-    }
-    var defaultFontName: String {
-        didSet { UserDefaults.standard.set(defaultFontName, forKey: "defaultFontName") }
-    }
-    var defaultFontSize: Double {
-        didSet { UserDefaults.standard.set(defaultFontSize, forKey: "defaultFontSize") }
-    }
+    /// Defaults for a book's first reading session (a book never opened has no saved settings).
     var defaultVoiceGender: String {
         didSet { UserDefaults.standard.set(defaultVoiceGender, forKey: "defaultVoiceGender") }
     }
@@ -41,7 +32,11 @@ final class LibraryStore {
     /// Carries the pass across foreground/background changes.
     let backgroundRunner: ProsodyBackgroundRunner
 
-    init() {
+    /// Whether the library can be written to; read-only while the stand-in store is active.
+    let access: LibraryWriteAccess
+
+    init(access: LibraryWriteAccess = LibraryWriteAccess()) {
+        self.access = access
         let pass = ProsodyPassCoordinator()
         let tasks = ProsodyBackgroundTasks(pass: pass)
         prosodyPass = pass
@@ -49,9 +44,6 @@ final class LibraryStore {
         backgroundRunner = ProsodyBackgroundRunner(pass: pass, scheduleOvernight: { tasks.scheduleOvernight() })
         let d = UserDefaults.standard
         appearance = AppAppearance(rawValue: d.string(forKey: "appearance") ?? "") ?? .system
-        defaultTheme = ReaderTheme(rawValue: d.string(forKey: "defaultTheme") ?? "") ?? .sepia
-        defaultFontName = d.string(forKey: "defaultFontName") ?? "Georgia"
-        defaultFontSize = d.object(forKey: "defaultFontSize") as? Double ?? 20
         defaultVoiceGender = d.string(forKey: "defaultVoiceGender") ?? "female"
         defaultSpeechRate = d.object(forKey: "defaultSpeechRate") as? Double ?? 1.0
         // HD (neural) voice is the whole point of the app — default it ON. Falls

@@ -84,6 +84,11 @@ final class ProsodyBackgroundTasks {
         }
     }
 
+    /// Points the already-registered overnight task at a new container (after a deferred store opens).
+    func updateContainer(_ container: ModelContainer) {
+        self.container = container
+    }
+
     func scheduleOvernight() {
         let request = BGProcessingTaskRequest(identifier: NarrationTaskID.overnight)
         request.requiresExternalPower = true

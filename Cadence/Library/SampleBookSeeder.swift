@@ -13,6 +13,8 @@ enum SampleBookSeeder {
         #if DEBUG
         // The test host must not import books: they feed the background prosody pass.
         guard !AppEnvironment.isRunningTests else { return }
+        // A read-only stand-in library cannot take books; try again once the real one is open.
+        guard !importer.access.isReadOnly else { return }
         guard !UserDefaults.standard.bool(forKey: seededKey) else { return }
 
         // Only seed an empty library — never clobber real books the tester added.

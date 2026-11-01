@@ -38,6 +38,17 @@ struct LibrarySettingsView: View {
                     }
                 }
 
+                Section {
+                    Picker("Speed", selection: $library.defaultSpeechRate) {
+                        ForEach(Self.speedChoices, id: \.self) { Text(Self.label(for: $0)).tag($0) }
+                    }
+                    Toggle("Prefer HD voice", isOn: $library.preferHDVoice)
+                } header: {
+                    Text("New Books")
+                } footer: {
+                    Text("Used the first time you open a book. Books you have already opened keep their own settings.")
+                }
+
                 Section("Speech") {
                     NavigationLink {
                         PronunciationView(lexicon: library.pronunciation)
@@ -69,6 +80,13 @@ struct LibrarySettingsView: View {
                 }
             }
         }
+    }
+
+    /// Same speeds the playback bar offers.
+    static let speedChoices: [Double] = PlaybackBar.speedChoices
+
+    private static func label(for rate: Double) -> String {
+        rate.formatted(.number.precision(.fractionLength(0...2))) + "\u{00D7}"
     }
 
     private var appVersion: String {

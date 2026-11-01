@@ -341,8 +341,10 @@ final class ReadingSession {
                 return (doc, legacy)
             }.value
             self.document = doc
-            self.book.chapterCount = doc.chapters.count
-            if migrating {
+            if !isReadOnly { self.book.chapterCount = doc.chapters.count }
+            // A read-only stand-in store must not be written to, and migration saves the moved positions
+            // and marks the book migrated, so it waits for a writable open.
+            if migrating && !isReadOnly {
                 if hasPlace {
                     switch PositionMigration.migrate(book: book, legacy: legacy, new: doc.chapters.map(ChapterWords.init),
                                                      context: context, marker: marker) {
@@ -360,9 +362,20 @@ final class ReadingSession {
                     marker.markMigrated(bookID: book.id)
                 }
             }
-            if !doc.chapters.indices.contains(chapterIndex) { chapterIndex = 0 }
-            self.book.lastOpenedAt = .now
-            try? context.save()
+            if !doc.chapters.indices.contains(chapterIndex) {
+                chapterIndex = 0
+                highlightedTokenIndex = 0   // the saved word belonged to a chapter that is gone
+            }
+            // A saved word past the end of its chapter (the book changed, or a bad save) would
+            // make the engine finish the chapter instantly and skip it.
+            if highlightedTokenIndex >= 0 {
+                highlightedTokenIndex = ReadingPosition.clampedWordIndex(
+                    highlightedTokenIndex, wordCount: doc.chapters[chapterIndex].words.count)
+            }
+            if !isReadOnly {
+                self.book.lastOpenedAt = .now
+                try? context.save()
+            }
         } catch {
             self.loadError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
@@ -553,8 +566,8 @@ final class ReadingSession {
     /// Clamped to the current chapter so a skip past the end doesn't silently
     /// finish the chapter and teleport to the next one.
     func seekToWord(_ tokenIndex: Int) {
-        let maxIndex = max(0, (currentChapter?.words.count ?? 1) - 1)
-        highlightedTokenIndex = min(max(0, tokenIndex), maxIndex)
+        highlightedTokenIndex = ReadingPosition.clampedWordIndex(
+            tokenIndex, wordCount: currentChapter?.words.count ?? 0)
         saveProgress(throttled: false)
         isPaused = false          // seeking invalidates the paused position
         if isPlaying { engine.stop(); play() }
@@ -582,10 +595,18 @@ final class ReadingSession {
 
     private var lastSave = Date.distantPast
 
+    /// True while the library is the read-only stand-in; position and settings are not being saved.
+    var isReadOnly: Bool { library.access.isReadOnly }
+    /// What the reader tells the user while `isReadOnly`; nil otherwise.
+    var readOnlyNotice: String? { isReadOnly ? LibraryWriteAccess.readOnlyReaderNotice : nil }
+
     /// Persist position + presentation. Throttled saves (fired per spoken word)
     /// coalesce to at most one write/second; unthrottled saves (page turns,
     /// pauses) always write immediately.
     func saveProgress(throttled: Bool) {
+        // The stand-in library is read-only: nothing is written (a write would be thrown away when
+        // the real library opens). The reader shows `readOnlyNotice` so this is never silent.
+        guard !isReadOnly else { return }
         if throttled, Date.now.timeIntervalSince(lastSave) < 1.0 { return }
         lastSave = .now
 
@@ -607,13 +628,17 @@ final class ReadingSession {
         if isPlaying { nowPlaying.refresh() }
     }
 
+    /// The reader scrolled while narration is stopped: remember the top visible word, so closing
+    /// the book keeps the place and Play resumes from it. While playing, the spoken word owns the position.
+    func noteSilentScroll(toWord word: Int) {
+        guard !isPlaying else { return }
+        highlightedTokenIndex = ReadingPosition.clampedWordIndex(word, wordCount: currentChapter?.words.count ?? 0)
+        saveProgress(throttled: false)
+    }
+
     private func computeFraction() -> Double {
-        guard chapterCount > 0 else { return 0 }
-        let perChapter = 1.0 / Double(chapterCount)
-        let within: Double
-        if let chapter = currentChapter, !chapter.words.isEmpty {
-            within = Double(max(0, highlightedTokenIndex)) / Double(chapter.words.count)
-        } else { within = 0 }
-        return min(1.0, perChapter * (Double(chapterIndex) + within))
+        ReadingPosition.fraction(chapterIndex: chapterIndex, chapterCount: chapterCount,
+                                 wordIndex: highlightedTokenIndex,
+                                 wordCount: currentChapter?.words.count ?? 0)
     }
 }

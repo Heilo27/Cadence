@@ -11,13 +11,23 @@ struct LibraryView: View {
     @Environment(BookImporter.self) private var importer
     @Environment(LibraryStore.self) private var library
     @State private var showSettings = false
+    @State private var removal = PendingConfirmation<Book>()
 
     private let columns = [GridItem(.adaptive(minimum: 120, maximum: 160), spacing: 20)]
 
     var body: some View {
         ScrollView {
+            if library.access.isReadOnly {
+                Label(LibraryWriteAccess.readOnlyImportMessage, systemImage: "lock.fill")
+                    .font(.footnote)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .padding(.horizontal).padding(.top, 8)
+                    .accessibilityIdentifier("library.readOnlyNotice")
+            }
             if books.isEmpty {
-                EmptyLibraryView(onImport: onImport)
+                EmptyLibraryView(onImport: onImport, canImport: !library.access.isReadOnly)
                     .padding(.top, 80)
             } else {
                 if let continueBook = books.first(where: { ($0.progress?.fractionComplete ?? 0) > 0.001 }) {
@@ -30,9 +40,11 @@ struct LibraryView: View {
                         BookCoverCell(book: book)
                             .onTapGesture { onOpen(book) }
                             .contextMenu {
-                                Button(role: .destructive) {
-                                    delete(book)
-                                } label: { Label("Remove", systemImage: "trash") }
+                                if !library.access.isReadOnly {
+                                    Button(role: .destructive) {
+                                        removal.request(book)
+                                    } label: { Label("Remove", systemImage: "trash") }
+                                }
                             }
                     }
                 }
@@ -48,6 +60,7 @@ struct LibraryView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button(action: onImport) { Image(systemName: "plus") }
+                    .disabled(library.access.isReadOnly)
                     .accessibilityLabel("Add Book")
             }
             // Offered only while narration is still being prepared. Starting it here is the
@@ -64,22 +77,51 @@ struct LibraryView: View {
         .sheet(isPresented: $showSettings) {
             LibrarySettingsView(library: library)
         }
+        .confirmationDialog(
+            "Remove \u{201C}\(removal.item?.title ?? "this book")\u{201D}?",
+            isPresented: Binding(get: { removal.isPending },
+                                 set: { if !$0 { removal.cancel() } }),
+            titleVisibility: .visible
+        ) {
+            Button("Remove Book", role: .destructive) {
+                if let book = removal.confirm() { delete(book) }
+            }
+            Button("Cancel", role: .cancel) { removal.cancel() }
+        } message: {
+            Text("This also deletes your reading position and bookmarks for it.")
+        }
         .overlay {
             if importer.isImporting { ProgressView("Adding…").padding(24)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)) }
         }
     }
 
+    /// Removes the book. The library record goes first and must save; only then are the files
+    /// deleted, so a failed save never leaves a book pointing at a missing file.
     private func delete(_ book: Book) {
-        try? FileManager.default.removeItem(at: book.storedURL)
-        if let cover = book.coverURL { try? FileManager.default.removeItem(at: cover) }
+        // The stand-in library is read-only: a removal now would be undone when the real library opens.
+        guard !library.access.isReadOnly else { return }
+        let epub = book.storedURL
+        let cover = book.coverURL
         // Tell the narration pass first: a bake in flight must stop and its cache must go, or
         // the deleted book keeps burning model time and leaves an orphan file behind.
         let id = book.id
         let pass = library.prosodyPass
-        Task { await pass.remove(id) }
         context.delete(book)
-        try? context.save()
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+            Log.library.error("Could not remove book \(id.uuidString, privacy: .public): \(String(describing: error), privacy: .public)")
+            return
+        }
+        Task { await pass.remove(id) }
+        for file in [epub, cover].compactMap({ $0 }) {
+            do { try FileManager.default.removeItem(at: file) } catch {
+                Log.library.error("Could not delete \(file.lastPathComponent, privacy: .public): \(String(describing: error), privacy: .public)")
+            }
+        }
+        if let cover { CoverImageLoader.shared.evict(cover) }
     }
 }
 
@@ -147,14 +189,27 @@ private struct BookCoverCell: View {
 }
 
 /// Renders a real cover if present, otherwise a generated typographic one.
+/// The image is decoded off the main thread and cached (`CoverImageLoader`).
 struct CoverImage: View {
     let book: Book
+    @State private var image: UIImage?
+
+    init(book: Book) {
+        self.book = book
+        _image = State(initialValue: book.coverURL.flatMap { CoverImageLoader.shared.cached(for: $0) })
+    }
+
     var body: some View {
-        if let url = book.coverURL, let data = try? Data(contentsOf: url),
-           let ui = UIImage(data: data) {
-            Image(uiImage: ui).resizable()
-        } else {
-            GeneratedCover(title: book.title, author: book.author)
+        Group {
+            if let image {
+                Image(uiImage: image).resizable()
+            } else {
+                GeneratedCover(title: book.title, author: book.author)
+            }
+        }
+        .task(id: book.coverURL) {
+            guard let url = book.coverURL else { image = nil; return }
+            image = await CoverImageLoader.shared.load(url: url)
         }
     }
 }
@@ -162,7 +217,19 @@ struct CoverImage: View {
 struct GeneratedCover: View {
     let title: String
     let author: String
-    private var hue: Double { Double(abs(title.hashValue) % 360) / 360 }
+
+    /// Placeholder colour for a title. Stable across launches: `String.hashValue` is seeded per
+    /// process, so this hashes the UTF-8 bytes itself (FNV-1a, 64-bit).
+    static func hue(for title: String) -> Double {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in title.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x100000001b3
+        }
+        return Double(hash % 360) / 360
+    }
+
+    private var hue: Double { Self.hue(for: title) }
     var body: some View {
         ZStack {
             LinearGradient(
@@ -208,19 +275,28 @@ private struct ContinueReadingCard: View {
 
 private struct EmptyLibraryView: View {
     let onImport: () -> Void
+    /// False while the library is locked (read-only stand-in): the shelf is not really empty.
+    let canImport: Bool
     var body: some View {
         VStack(spacing: 16) {
-            Image(systemName: "books.vertical")
+            Image(systemName: canImport ? "books.vertical" : "lock")
                 .font(.system(size: 56)).foregroundStyle(CadenceTheme.accent.opacity(0.7))
-            Text("Your library is empty").font(.title3.weight(.semibold))
-            Text("Add an EPUB from Files, or share one to Cadence\nfrom Mail, Messages, or Safari.")
-                .font(.subheadline).foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            Button(action: onImport) {
-                Label("Add a Book", systemImage: "plus")
-                    .padding(.horizontal, 8)
+            if canImport {
+                Text("Your library is empty").font(.title3.weight(.semibold))
+                Text("Add an EPUB from Files, or share one to Cadence\nfrom Mail, Messages, or Safari.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button(action: onImport) {
+                    Label("Add a Book", systemImage: "plus")
+                        .padding(.horizontal, 8)
+                }
+                .buttonStyle(.borderedProminent).tint(CadenceTheme.accent).padding(.top, 4)
+            } else {
+                Text("Your library is locked").font(.title3.weight(.semibold))
+                Text("Your books will appear when you unlock your iPhone.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
-            .buttonStyle(.borderedProminent).tint(CadenceTheme.accent).padding(.top, 4)
         }
     }
 }
