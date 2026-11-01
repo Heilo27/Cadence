@@ -30,7 +30,7 @@ struct SSMLOffsetMap {
         // The chapter's words must line up with this content. If they do not (SSML whose text
         // drifted from its sentence) nothing is guessed: no word is mapped, so no highlight moves.
         let tokens: [WordToken]
-        if let placed = words.tokens(in: text) {
+        if let placed = words.alignedTokens(in: text) {
             tokens = placed
         } else {
             assertionFailure("SSMLOffsetMap: the sentence's words do not line up with its SSML text content")

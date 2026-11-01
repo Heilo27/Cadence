@@ -44,7 +44,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
             self.baseTokenIndex = baseTokenIndex
             self.strippedText = strippedText
             let toks: [WordToken]
-            if let placed = words.tokens(in: strippedText) {
+            if let placed = words.alignedTokens(in: strippedText) {
                 toks = placed
             } else {
                 assertionFailure("UtteranceContext: the sentence's words do not line up with the spoken text")
