@@ -133,11 +133,18 @@ final class PocketSpeechEngine: SpeechEngine {
         output.setPlaybackRate(rate)
     }
 
-    func deactivateAudioSession() {
+    /// Stop and free the ~400 MB of models, but leave the shared audio session alone.
+    /// Used when HD is not the engine in use (e.g. its voice was deleted while Apple is
+    /// speaking): deactivating the session there would cut the other engine off.
+    func releaseModels() {
         stop()
-        output.deactivateAudioSession()
         let synth = synthesizer
-        Task { await synth.shutdown() }   // free ~400 MB of models while idle
+        Task { await synth.shutdown() }
+    }
+
+    func deactivateAudioSession() {
+        releaseModels()
+        output.deactivateAudioSession()
     }
 
     // MARK: Producer

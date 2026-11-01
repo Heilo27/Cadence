@@ -51,11 +51,20 @@ final class ReadingSession {
     var usesHDVoice: Bool = false
 
     // Engine — Apple's AVSpeechSynthesizer (premium neural voices when installed).
-    private let appleEngine = AppleSpeechEngine()
+    let appleEngine = AppleSpeechEngine()
     private let enricher = ProsodyEnricher()
 
     /// Lock-screen / Control Center controls.
     private let nowPlaying = NowPlayingController()
+
+    /// Call / Siri / alarm interruptions and lost headphones, for either engine.
+    private let audioEvents: AudioSessionEventMonitor
+    /// Builds the HD engine on first use. Production passes nil (real models, real audio
+    /// output); tests inject a stub-backed engine.
+    private let hdEngineFactory: ((HDVoiceModelStore) -> PocketSpeechEngine)?
+    /// True only while the current pause was caused by an interruption, so that its end
+    /// resumes narration and a pause the listener chose never resumes by itself.
+    private var pausedByInterruption = false
 
     /// The book's cover as a UIImage for the lock screen, if available.
     var coverArtwork: UIImage? {
@@ -138,8 +147,13 @@ final class ReadingSession {
     /// Remove the downloaded models. Playback continues on Apple if HD was active.
     func deleteHDVoice() {
         let wasHD = currentEngine === hdEngine && hdEngine != nil
-        if wasHD { hdEngine?.stop() }
-        hdEngine?.deactivateAudioSession()   // releases the loaded models
+        if wasHD {
+            // Apple takes over next and re-activates the session itself.
+            hdEngine?.deactivateAudioSession()
+        } else {
+            // Apple may be speaking right now: free the models but leave the session alone.
+            hdEngine?.releaseModels()
+        }
         hdStore.delete()
         if wasHD {
             currentEngine = appleEngine
@@ -161,7 +175,7 @@ final class ReadingSession {
     private func selectEngine() -> SpeechEngine {
         guard shouldUseHD else { return appleEngine }
         if let hdEngine { return hdEngine }
-        let hd = PocketSpeechEngine(
+        let hd = hdEngineFactory?(hdStore) ?? PocketSpeechEngine(
             synthesizer: FluidPocketSynthesizer(directory: hdStore.rootDirectory),
             aligner: SpeechAnalyzerWordAligner(),
             output: AVAudioEngineHDOutput())
@@ -196,8 +210,12 @@ final class ReadingSession {
     /// Chapters for the table-of-contents sheet.
     var documentChapters: [Chapter]? { document?.chapters }
 
-    init(book: Book, context: ModelContext, library: LibraryStore) {
+    init(book: Book, context: ModelContext, library: LibraryStore,
+         notificationCenter: NotificationCenter = .default,
+         hdEngineFactory: ((HDVoiceModelStore) -> PocketSpeechEngine)? = nil) {
         self.book = book
+        self.audioEvents = AudioSessionEventMonitor(center: notificationCenter)
+        self.hdEngineFactory = hdEngineFactory
         self.context = context
         self.library = library
         self.currentEngine = appleEngine
@@ -232,7 +250,33 @@ final class ReadingSession {
         library.prosodyPass.activeReadingBookID = book.id
         publishReadingPosition()
         wireEngines()
+        audioEvents.onEvent = { [weak self] in self?.handleAudioSessionEvent($0) }
         nowPlaying.attach(to: self)
+    }
+
+    // MARK: Interruptions and route changes
+    //
+    // These are not HD failures, so nothing here touches `hdFellBack` or
+    // `handleHDFailure`: a phone call must never make the HD voice give up.
+
+    func handleAudioSessionEvent(_ event: AudioSessionEventMonitor.Event) {
+        switch event {
+        case .interruptionBegan:
+            if playbackPhase.isPreparing {
+                cancelPrepare()          // nothing is audible yet; the listener taps Play again
+            } else if isPlaying {
+                pause()
+                pausedByInterruption = true
+            }
+        case .interruptionEnded(let shouldResume):
+            let resumeAsBefore = pausedByInterruption && shouldResume && isPaused
+            pausedByInterruption = false
+            if resumeAsBefore { resume() }
+        case .routeLost:
+            // Pause, and never resume on its own, even if a call was also in progress.
+            pausedByInterruption = false
+            if isPlaying { pause() }
+        }
     }
 
     private func wireEngines() {
@@ -309,10 +353,12 @@ final class ReadingSession {
     /// True when playback was paused mid-chapter and can be resumed exactly where
     /// it stopped (buffered audio intact). Cleared by anything that invalidates
     /// the buffer — chapter change, voice/rate change, or a seek.
-    private var isPaused = false
+    private(set) var isPaused = false { didSet { if !isPaused { pausedByInterruption = false } } }
 
     func togglePlay() {
-        if isPlaying {
+        if playbackPhase.isPreparing {
+            cancelPrepare()          // the centre button is "cancel" while audio is being prepared
+        } else if isPlaying {
             pause()
         } else if isPaused {
             resume()
@@ -340,6 +386,8 @@ final class ReadingSession {
         isAudioMode = true
         isPlaying = true
         playbackError = nil
+        library.prosodyPass.activeReadingBookID = book.id   // released at the end of a book
+        publishReadingPosition()
         let startToken = max(0, highlightedTokenIndex)
         // Pick the engine for this play. A switch stops the previous one first so
         // two engines never talk at once.
@@ -367,6 +415,7 @@ final class ReadingSession {
     }
 
     func pause() {
+        guard isPlaying else { return }       // pausing while idle must change nothing
         isPlaying = false
         isPaused = true          // resumable — buffered audio stays intact
         playbackPhase = .idle
@@ -374,6 +423,29 @@ final class ReadingSession {
         saveProgress(throttled: false)
         nowPlaying.refresh()
         flushProsody()
+    }
+
+    /// Lock-screen / AirPods Play: continue from the paused position without
+    /// re-synthesizing, or start from the current word when nothing was playing.
+    func remotePlay() {
+        if isPlaying { return }
+        if isPaused { resume() } else { play() }
+    }
+
+    /// Lock-screen / AirPods Pause. A no-op while idle.
+    func remotePause() {
+        if playbackPhase.isPreparing { cancelPrepare() } else { pause() }
+    }
+
+    /// Give up on a prepare that is not producing audio (a hung HD model load, a slow
+    /// first synthesis). Stops the engine and returns to idle; lock-screen controls stay.
+    func cancelPrepare() {
+        guard playbackPhase.isPreparing else { return }
+        isPlaying = false
+        isPaused = false
+        playbackPhase = .idle
+        engine.stop()
+        nowPlaying.refresh()
     }
 
     func stopAudio() {
@@ -385,7 +457,11 @@ final class ReadingSession {
         saveProgress(throttled: false)
         nowPlaying.detach()
         flushProsody()
-        // Release priority so the background pass resumes other books.
+        releaseProsodyPriority()
+    }
+
+    /// Release priority so the background pass resumes other books.
+    private func releaseProsodyPriority() {
         if library.prosodyPass.activeReadingBookID == book.id {
             library.prosodyPass.activeReadingBookID = nil
             library.prosodyPass.readingPosition = nil
@@ -467,8 +543,13 @@ final class ReadingSession {
             if isPlaying { play() }
         } else {
             isPlaying = false               // reached the end of the book
+            isPaused = false
             playbackPhase = .idle
             saveProgress(throttled: false)
+            nowPlaying.clear()
+            engine.deactivateAudioSession()
+            flushProsody()
+            releaseProsodyPriority()
         }
     }
 

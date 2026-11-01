@@ -41,10 +41,10 @@ final class NowPlayingController {
         for c in Self.allCommands(center) { c.removeTarget(nil) }
 
         center.playCommand.addTarget { [weak self] _ in
-            self?.session?.play(); self?.refresh(); return .success
+            self?.session?.remotePlay(); self?.refresh(); return .success
         }
         center.pauseCommand.addTarget { [weak self] _ in
-            self?.session?.pause(); self?.refresh(); return .success
+            self?.session?.remotePause(); self?.refresh(); return .success
         }
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
             self?.session?.togglePlay(); self?.refresh(); return .success

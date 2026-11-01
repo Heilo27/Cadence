@@ -14,15 +14,17 @@ struct HDReadingSessionTests {
     nonisolated static let keys = [HDVoiceSettings.enabledKey, HDVoiceSettings.attemptDepthKey,
                                HDVoiceSettings.autoDisabledReasonKey, HDVoiceSettings.lastFailureKey]
 
-    @MainActor private final class Env {
+    @MainActor final class Env {
         let container: ModelContainer
+        let library = LibraryStore()
         let session: ReadingSession
         let epub: URL
         let fakeModelsRoot: URL?
         let saved: [String: Any?]
         let settings = HDVoiceSettings()   // .standard, same store the session reads
 
-        init(installModels: Bool, enabled: Bool?) throws {
+        init(installModels: Bool, enabled: Bool?, notificationCenter: NotificationCenter = .default,
+             hdEngineFactory: ((HDVoiceModelStore) -> PocketSpeechEngine)? = nil) throws {
             saved = Dictionary(uniqueKeysWithValues: HDReadingSessionTests.keys.map { ($0, UserDefaults.standard.object(forKey: $0)) })
             for k in HDReadingSessionTests.keys { UserDefaults.standard.removeObject(forKey: k) }
             if let enabled { UserDefaults.standard.set(enabled, forKey: HDVoiceSettings.enabledKey) }
@@ -57,7 +59,8 @@ struct HDReadingSessionTests {
             let context = ModelContext(container)
             let book = Book(title: "HD Test", author: "QA", storedFilename: name)
             context.insert(book)
-            session = ReadingSession(book: book, context: context, library: LibraryStore())
+            session = ReadingSession(book: book, context: context, library: library,
+                                     notificationCenter: notificationCenter, hdEngineFactory: hdEngineFactory)
         }
 
         func loadAndPickBigChapter() async throws {
