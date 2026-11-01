@@ -180,11 +180,9 @@ struct QAOffsetMapTests {
         #expect(m.sourceStart(ofToken: 0) == nil)
     }
 
-    /// OC-HL-05 (DEFECT PROBE, disabled: would trap the test host). `willSpeakRange` can hand
-    /// `NSRange(location: NSNotFound, ...)`; `location + max(length, 1)` overflows at
-    /// SSMLOffsetMap.swift:91 and traps (executed on macOS: exit 133). Enable after the fix.
-    /// Red today (crash). Green after: range with NSNotFound answers nil.
-    @Test(.disabled("defect: SSMLOffsetMap.swift:91 overflows on NSNotFound location"))
+    /// OC-HL-05: `willSpeakRange` can hand `NSRange(location: NSNotFound, ...)`; it must answer
+    /// nil, not overflow and trap the host.
+    @Test
     func notFoundRangeAnswersNil() {
         let m = SSMLOffsetMap(source: "<speak>one two</speak>")
         #expect(m.tokenIndex(forSourceRange: NSRange(location: NSNotFound, length: 0)) == nil)

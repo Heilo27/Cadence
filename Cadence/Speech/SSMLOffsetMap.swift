@@ -88,7 +88,10 @@ struct SSMLOffsetMap {
     /// A range may begin on punctuation before the word (a curly quote), so overlap, not the start
     /// offset alone, decides. Ranges over markup or `&amp;` overlap no word and answer nil.
     func tokenIndex(forSourceRange range: NSRange) -> Int? {
-        let end = range.location + max(range.length, 1)
+        // A synthesizer can report NSNotFound; adding to it overflows and traps.
+        guard range.location != NSNotFound, range.location >= 0 else { return nil }
+        let (end, overflow) = range.location.addingReportingOverflow(max(range.length, 1))
+        guard !overflow else { return nil }
         return tokenSourceStart.indices.first { tokenSourceStart[$0] < end && range.location < tokenSourceEnd[$0] }
     }
 
