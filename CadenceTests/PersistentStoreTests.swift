@@ -36,11 +36,11 @@ struct PersistentStoreTests {
                 try data.write(to: root.appendingPathComponent(name))
                 written[name] = data
             }
-            let support = root.appendingPathComponent(".default.store_SUPPORT", isDirectory: true)
+            let support = root.appendingPathComponent(".default_SUPPORT", isDirectory: true)
             try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
             let inner = Data("support-bytes".utf8)
             try inner.write(to: support.appendingPathComponent("blob"))
-            written[".default.store_SUPPORT/blob"] = inner
+            written[".default_SUPPORT/blob"] = inner
             return written
         }
 
@@ -262,7 +262,7 @@ struct PersistentStoreTests {
         for (relative, bytes) in old where !relative.contains("/") {
             #expect(try Data(contentsOf: box.root.appendingPathComponent(relative)) == bytes, "\(relative) must be restored in place")
         }
-        let support = box.root.appendingPathComponent(".default.store_SUPPORT/blob")
+        let support = box.root.appendingPathComponent(".default_SUPPORT/blob")
         #expect(try Data(contentsOf: support) == Data("support-bytes".utf8))
     }
 
