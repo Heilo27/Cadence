@@ -99,7 +99,13 @@ final class AVAudioEngineHDOutput: HDAudioOutput {
     }
 
     func setPlaybackRate(_ rate: Double) {
-        timePitch.rate = Float(min(max(rate, 0.5), 2.0))
+        timePitch.rate = Self.clampedPlaybackRate(rate)
+    }
+
+    /// The reader's whole speed range (0.5x...3x). AVAudioUnitTimePitch accepts 1/32...32,
+    /// so the clamp only guards bad input; it used to stop at 2.0 and silently capped 2.5x and 3x.
+    static func clampedPlaybackRate(_ rate: Double) -> Float {
+        Float(min(max(rate, SpeechTuning.speedRange.lowerBound), SpeechTuning.speedRange.upperBound))
     }
 
     func pause() {

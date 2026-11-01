@@ -19,37 +19,39 @@ struct Sentence: Equatable {
 /// position in the chapter even when sentences are spoken as separate utterances.
 enum SentenceChunker {
 
-    /// Abbreviations that end in a period but never end a sentence on their own
-    /// ("Mr. Smith", "St. Louis"). `.bySentences` splits after them.
-    static let titleAbbreviations: Set<String> = [
-        "mr", "mrs", "ms", "dr", "st", "mt", "jr", "sr", "prof", "capt", "col", "gen",
-        "lt", "sgt", "rev", "hon", "vs", "fr", "gov", "pres", "sen", "rep", "mme", "mlle",
-    ]
-
     /// Sentences starting at `startTokenIndex` through the end of the chapter.
     ///
     /// `.bySentences` over-splits in two ways that each add a false sentence-end
     /// pause mid-sentence, so those fragments are merged back:
-    ///  - after a title abbreviation ("Mr." | "Smith left."),
+    ///  - after an abbreviation period (`SentenceBoundary`: "Mr." | "Smith left.",
+    ///    "J." | "K. Rowling", `"See Mr."` | `Harry`),
     ///  - before a lowercase continuation (`"Where?"` | `she asked.`).
-    /// Fragments are never merged across a line break (paragraph, heading, dinkus).
+    /// It also under-splits ("So did I. He left."), so fragments are cut again where
+    /// `SentenceBoundary.missedSplitPoints` says a real sentence ends.
+    /// Fragments are never merged across a blank line (paragraph, heading, dinkus),
+    /// including one that `.bySentences` reports as its own whitespace-only fragment.
     static func sentences(text: String, tokens: [WordToken], from startTokenIndex: Int) -> [Sentence] {
         guard startTokenIndex >= 0, startTokenIndex < tokens.count else { return [] }
         let startOffset = tokens[startTokenIndex].range.lowerBound
         let slice = String(text[startOffset...])
 
         var fragments: [(text: String, count: Int)] = []
+        // Whitespace (or punctuation-only) fragments skipped since the last real one;
+        // they can hold the newline that makes the next break a paragraph break.
+        var skipped = ""
         slice.enumerateSubstrings(in: slice.startIndex..<slice.endIndex,
-                                  options: [.bySentences, .localized]) { sentence, _, _, _ in
-            guard let sentence,
-                  !sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            else { return }
-            let count = Tokenizer.tokenize(sentence).count
-            guard count > 0 else { return }
-            if let last = fragments.last, shouldMerge(previous: last.text, next: sentence) {
-                fragments[fragments.count - 1] = (last.text + sentence, last.count + count)
-            } else {
-                fragments.append((sentence, count))
+                                  options: [.bySentences, .localized]) { fragment, _, _, _ in
+            guard let fragment else { return }
+            for sentence in splitMissed(fragment) {
+                let count = sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? 0 : Tokenizer.tokenize(sentence).count
+                guard count > 0 else { skipped += sentence; continue }
+                if let last = fragments.last, shouldMerge(previous: last.text + skipped, next: sentence) {
+                    fragments[fragments.count - 1] = (last.text + skipped + sentence, last.count + count)
+                } else {
+                    fragments.append((sentence, count))
+                }
+                skipped = ""
             }
         }
 
@@ -75,12 +77,24 @@ enum SentenceChunker {
         let joint = String(previous.reversed().prefix(while: { $0.isWhitespace })) + next.prefix(while: { $0.isWhitespace })
         if isBlankLine(joint) { return false }
 
-        if let firstLetter = next.first(where: { !$0.isWhitespace }), firstLetter.isLowercase { return true }
+        let lastWord = previous.split(whereSeparator: { $0.isWhitespace }).last.map(String.init)
+        if lastWord == HTMLText.sceneBreak { return false }
+        if SentenceBoundary.startsLowercase(next) { return true }
 
-        let words = previous.split(whereSeparator: { $0.isWhitespace })
-        guard let lastWord = words.last, lastWord.hasSuffix(".") else { return false }
-        let bare = lastWord.dropLast().trimmingCharacters(in: .punctuationCharacters).lowercased()
-        return titleAbbreviations.contains(bare)
+        guard let lastWord else { return false }
+        let nextWord = next.split(whereSeparator: { $0.isWhitespace }).first.map(String.init)
+        return SentenceBoundary.isAbbreviationPeriod(word: lastWord, next: nextWord)
+    }
+
+    /// `.bySentences` fragment, cut again where it kept two real sentences together.
+    private static func splitMissed(_ fragment: String) -> [String] {
+        let points = SentenceBoundary.missedSplitPoints(in: fragment)
+        guard !points.isEmpty else { return [fragment] }
+        var out: [String] = []
+        var start = fragment.startIndex
+        for p in points { out.append(String(fragment[start..<p])); start = p }
+        out.append(String(fragment[start...]))
+        return out
     }
 
     // MARK: Boundaries
@@ -100,11 +114,10 @@ enum SentenceChunker {
     }
 
     private static let terminals: Set<Character> = [".", "!", "?", "\u{2026}"]
-    private static let closers: Set<Character> = ["\"", "'", "\u{201D}", "\u{2019}", ")", "]"]
 
     static func endsWithTerminalPunctuation(_ s: String) -> Bool {
         var t = Substring(s.trimmingCharacters(in: .whitespacesAndNewlines))
-        while let l = t.last, closers.contains(l) { t = t.dropLast() }
+        while let l = t.last, SentenceBoundary.closers.contains(l) { t = t.dropLast() }
         guard let l = t.last else { return false }
         return terminals.contains(l)
     }
