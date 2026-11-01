@@ -35,15 +35,22 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
         /// (tags and entities included), not `strippedText`. nil for plain-text utterances,
         /// whose ranges do index `strippedText`.
         let ssmlMap: SSMLOffsetMap?
-        /// `words` places the chapter's own words in the spoken text. Without it (hand-built
-        /// contexts) the text is tokenized on its own, which drifts on chapter fragments.
+        /// `words` places the chapter's own words in the spoken text. It is required: the text is
+        /// never tokenized on its own, because that drifts off the chapter's words.
         init(baseTokenIndex: Int, strippedText: String, isLast: Bool, remap: [Int]? = nil,
-             endsSentence: Bool = true, ssmlSource: String? = nil, words: WordLayout? = nil) {
+             endsSentence: Bool = true, ssmlSource: String? = nil, words: WordLayout) {
             self.endsSentence = endsSentence
             self.ssmlMap = ssmlSource.map { SSMLOffsetMap(source: $0, words: words) }
             self.baseTokenIndex = baseTokenIndex
             self.strippedText = strippedText
-            let toks = words?.tokens(in: strippedText) ?? Tokenizer.tokenize(strippedText)
+            let toks: [WordToken]
+            if let placed = words.tokens(in: strippedText) {
+                toks = placed
+            } else {
+                assertionFailure("UtteranceContext: the sentence's words do not line up with the spoken text")
+                Log.speech.error("UtteranceContext: \(words.spans.count) chapter words do not line up with the spoken text; highlighting none")
+                toks = []
+            }
             self.localTokens = toks
             self.isLast = isLast
             self.remap = remap ?? Array(0..<toks.count)

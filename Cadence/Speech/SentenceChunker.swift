@@ -14,14 +14,11 @@ struct Sentence: Equatable {
     var pauseAfter: PauseShaper.Boundary = .sentence
     /// UTF-16 span inside `text` of each of the chapter's words this sentence holds (so
     /// `tokenCount` of them). Taken from `chapter.words`, never from re-tokenizing `text`.
-    /// Empty only for a sentence built by hand.
-    var wordSpans: [Range<Int>] = []
+    /// Required: a sentence cannot be built without saying where its words are.
+    var wordSpans: [Range<Int>]
 
-    /// The chapter's words inside this sentence. A hand-built sentence (no spans) is
-    /// tokenized on its own, which is only right for text that is not a chapter fragment.
-    var layout: WordLayout {
-        wordSpans.count == tokenCount ? WordLayout(text: text, spans: wordSpans) : .retokenized(text)
-    }
+    /// The chapter's words inside this sentence.
+    var layout: WordLayout { WordLayout(text: text, spans: wordSpans) }
 
     /// The spans are derived from the text and the chapter, so they do not take part.
     static func == (a: Sentence, b: Sentence) -> Bool {

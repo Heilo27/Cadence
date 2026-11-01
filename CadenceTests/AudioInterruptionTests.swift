@@ -45,7 +45,7 @@ private final class InterruptionSynth: PocketSynthesizing, @unchecked Sendable {
 /// Never reports progress, so the chapter never finishes and nothing looks stalled
 /// (the stall limit is raised far above any test).
 @MainActor
-private final class InterruptionOutput: HDAudioOutput {
+final class InterruptionOutput: HDAudioOutput {
     var onError: ((String) -> Void)?
     var playedFrames: Int { 0 }
     private(set) var pauseCount = 0

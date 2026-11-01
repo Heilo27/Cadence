@@ -12,8 +12,8 @@ import Foundation
 ///
 /// Offsets are UTF-16 (NSRange). The words are the chapter's own (`WordLayout`, taken from
 /// `chapter.words`) placed on the source's text content (tags dropped, entities decoded), so
-/// they line up with the tokens of the text the reader highlights. Without a layout the
-/// content is tokenized on its own, which is only right for text that is not a chapter fragment.
+/// they line up with the tokens of the text the reader highlights. A layout is required: the
+/// content is never tokenized on its own.
 struct SSMLOffsetMap {
     /// The text content: tags removed, entities decoded. NBSP and curly quotes are kept.
     let text: String
@@ -23,7 +23,40 @@ struct SSMLOffsetMap {
     private let tokenSourceStart: [Int]
     private let tokenSourceEnd: [Int]
 
-    init(source: String, words: WordLayout? = nil) {
+    /// `words` are the sentence's chapter words, placed on the text content of `source`. They are
+    /// required: nothing here tokenizes the text on its own, because that drifts off `chapter.words`.
+    init(source: String, words: WordLayout) {
+        let (text, unitStart, unitEnd, offset) = Self.decode(source)
+        // The chapter's words must line up with this content. If they do not (SSML whose text
+        // drifted from its sentence) nothing is guessed: no word is mapped, so no highlight moves.
+        let tokens: [WordToken]
+        if let placed = words.tokens(in: text) {
+            tokens = placed
+        } else {
+            assertionFailure("SSMLOffsetMap: the sentence's words do not line up with its SSML text content")
+            Log.speech.error("SSMLOffsetMap: \(words.spans.count) chapter words do not line up with the SSML text content; mapping none")
+            tokens = []
+        }
+        var starts: [Int] = []
+        var ends: [Int] = []
+        for token in tokens {
+            let ns = NSRange(token.range, in: text)
+            guard ns.length > 0, ns.location < unitStart.count else { starts.append(offset); ends.append(offset); continue }
+            starts.append(unitStart[ns.location])
+            ends.append(unitEnd[ns.location + ns.length - 1])
+        }
+        self.text = text
+        self.tokens = tokens
+        self.tokenSourceStart = starts
+        self.tokenSourceEnd = ends
+    }
+
+    /// The text content of an SSML source: tags removed, entities decoded.
+    static func textContent(of source: String) -> String { decode(source).text }
+
+    /// Reads the source the way the synthesizer does. Returns the text content, per UTF-16 unit of
+    /// it the source span it came from, and the source's UTF-16 length.
+    private static func decode(_ source: String) -> (text: String, unitStart: [Int], unitEnd: [Int], length: Int) {
         var content = String.UnicodeScalarView()
         // Per UTF-16 unit of `content`: the source span it came from.
         var unitStart: [Int] = []
@@ -62,22 +95,7 @@ struct SSMLOffsetMap {
             i += 1
         }
 
-        let text = String(content)
-        // The chapter's words when the layout lines up with this content; otherwise the content
-        // is tokenized alone (hand-built sources, or SSML whose text drifted from the sentence).
-        let tokens = words?.tokens(in: text) ?? Tokenizer.tokenize(text)
-        var starts: [Int] = []
-        var ends: [Int] = []
-        for token in tokens {
-            let ns = NSRange(token.range, in: text)
-            guard ns.length > 0, ns.location < unitStart.count else { starts.append(offset); ends.append(offset); continue }
-            starts.append(unitStart[ns.location])
-            ends.append(unitEnd[ns.location + ns.length - 1])
-        }
-        self.text = text
-        self.tokens = tokens
-        self.tokenSourceStart = starts
-        self.tokenSourceEnd = ends
+        return (String(content), unitStart, unitEnd, offset)
     }
 
     /// Index (into `tokens`) of the word the SOURCE offset falls in, or nil when it falls in
