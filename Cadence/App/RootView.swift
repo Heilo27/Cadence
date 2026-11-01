@@ -39,7 +39,9 @@ struct RootView: View {
         .alert(item: Binding(get: { importer.alert }, set: { importer.alert = $0 })) { alert in
             Alert(title: Text(alert.title), message: Text(alert.message), dismissButton: .default(Text("OK")))
         }
-        .task {
+        // Keyed to the open container: when the real library replaces the stand-in, the pass is
+        // pointed at the new context and the sample seeder gets its turn.
+        .task(id: ObjectIdentifier(context.container)) {
             // DEBUG-only: load bundled sample books so the simulator has content.
             await SampleBookSeeder.seedIfNeeded(importer: importer, context: context)
             // Kick off the background prosody pass over the whole library.

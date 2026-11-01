@@ -290,7 +290,7 @@ final class ReadingSession {
                 try EPUBParser.parse(url: url)
             }.value
             self.document = doc
-            self.book.chapterCount = doc.chapters.count
+            if !isReadOnly { self.book.chapterCount = doc.chapters.count }
             if !doc.chapters.indices.contains(chapterIndex) {
                 chapterIndex = 0
                 highlightedTokenIndex = 0   // the saved word belonged to a chapter that is gone
@@ -301,8 +301,10 @@ final class ReadingSession {
                 highlightedTokenIndex = ReadingPosition.clampedWordIndex(
                     highlightedTokenIndex, wordCount: doc.chapters[chapterIndex].words.count)
             }
-            self.book.lastOpenedAt = .now
-            try? context.save()
+            if !isReadOnly {
+                self.book.lastOpenedAt = .now
+                try? context.save()
+            }
         } catch {
             self.loadError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
@@ -485,10 +487,18 @@ final class ReadingSession {
 
     private var lastSave = Date.distantPast
 
+    /// True while the library is the read-only stand-in; position and settings are not being saved.
+    var isReadOnly: Bool { library.access.isReadOnly }
+    /// What the reader tells the user while `isReadOnly`; nil otherwise.
+    var readOnlyNotice: String? { isReadOnly ? LibraryWriteAccess.readOnlyReaderNotice : nil }
+
     /// Persist position + presentation. Throttled saves (fired per spoken word)
     /// coalesce to at most one write/second; unthrottled saves (page turns,
     /// pauses) always write immediately.
     func saveProgress(throttled: Bool) {
+        // The stand-in library is read-only: nothing is written (a write would be thrown away when
+        // the real library opens). The reader shows `readOnlyNotice` so this is never silent.
+        guard !isReadOnly else { return }
         if throttled, Date.now.timeIntervalSince(lastSave) < 1.0 { return }
         lastSave = .now
 

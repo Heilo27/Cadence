@@ -14,8 +14,24 @@ struct ImportAlert: Identifiable, Equatable {
         var lines = failures
         lines += duplicates.map { "\u{201C}\($0)\u{201D} is already in your library." }
         guard !lines.isEmpty else { return nil }
-        return ImportAlert(title: failures.isEmpty ? "Already in Your Library" : "Couldn\u{2019}t Import",
+        return ImportAlert(title: failures.isEmpty ? duplicateTitle : failureTitle,
                            message: lines.joined(separator: "\n"))
+    }
+
+    static let failureTitle = "Couldn\u{2019}t Import"
+    static let duplicateTitle = "Already in Your Library"
+
+    /// Two messages for the same user become one: every line of both, each once, in order. A
+    /// failure keeps the failure title; a locked-library notice keeps its own.
+    func merged(with newer: ImportAlert) -> ImportAlert {
+        var lines = message.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+        for line in newer.message.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+        where !lines.contains(line) { lines.append(line) }
+        let title: String
+        if self.title == Self.failureTitle || newer.title == Self.failureTitle { title = Self.failureTitle }
+        else if self.title == newer.title { title = self.title }
+        else { title = Self.failureTitle }
+        return ImportAlert(title: title, message: lines.joined(separator: "\n"))
     }
 }
 
@@ -30,8 +46,12 @@ final class BookImporter {
     /// Persists the context. Injectable so a save failure can be exercised.
     typealias Persist = @MainActor (ModelContext) throws -> Void
 
-    /// Set after an import that failed or hit a duplicate, so the UI can tell the user.
+    /// Set after an import that failed or hit a duplicate, so the UI can tell the user. Never assign
+    /// a new message over an unacknowledged one; use `post(_:)`, which merges them. The UI sets this
+    /// to nil when the user dismisses it.
     var alert: ImportAlert?
+    /// Whether the library accepts new books (it does not while the stand-in store is active).
+    let access: LibraryWriteAccess
     /// Pulses true briefly after a successful import to trigger UI feedback.
     var lastImportedBookID: UUID?
     /// Imports currently running; `isImporting` is true until the LAST one finishes.
@@ -56,7 +76,9 @@ final class BookImporter {
     init(booksDirectory: URL = .booksDirectory,
          coversDirectory: URL = .coversDirectory,
          inboxDirectories: [URL] = BookImporter.defaultInboxDirectories,
-         persist: @escaping Persist = { try $0.save() }) {
+         persist: @escaping Persist = { try $0.save() },
+         access: LibraryWriteAccess = LibraryWriteAccess()) {
+        self.access = access
         self.booksDirectory = booksDirectory
         self.coversDirectory = coversDirectory
         self.inboxDirectories = inboxDirectories
@@ -74,8 +96,20 @@ final class BookImporter {
         Task { await importURLs([url], context: context) }
     }
 
+    /// Shows `new` to the user. If an earlier message is still waiting to be dismissed, the two are
+    /// merged into one, so concurrent batches can never hide each other's errors.
+    func post(_ new: ImportAlert) {
+        alert = alert.map { $0.merged(with: new) } ?? new
+    }
+
     @MainActor
     func importURLs(_ urls: [URL], context: ModelContext) async {
+        // The stand-in library is read-only: a book added now would vanish when the real library
+        // opens. Say so, and leave the offered files exactly where they are.
+        guard !access.isReadOnly else {
+            post(ImportAlert(title: LibraryWriteAccess.readOnlyTitle, message: LibraryWriteAccess.readOnlyImportMessage))
+            return
+        }
         activeImports += 1
         defer { activeImports -= 1 }
         var failures: [String] = []
@@ -93,7 +127,7 @@ final class BookImporter {
             }
             removeIfInInbox(url)
         }
-        if let made = ImportAlert.make(failures: failures, duplicates: duplicates) { alert = made }
+        if let made = ImportAlert.make(failures: failures, duplicates: duplicates) { post(made) }
     }
 
     @MainActor

@@ -17,6 +17,8 @@ enum ReadingPosition {
         let within: Double
         if wordCount > 1 {
             within = Double(clampedWordIndex(wordIndex, wordCount: wordCount)) / Double(wordCount - 1)
+        } else if wordCount == 1, chapterIndex >= chapterCount - 1 {
+            within = 1      // the only word of the last chapter IS the last word of the book
         } else {
             within = 0
         }

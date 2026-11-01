@@ -11,14 +11,23 @@ struct LibraryView: View {
     @Environment(BookImporter.self) private var importer
     @Environment(LibraryStore.self) private var library
     @State private var showSettings = false
-    @State private var bookPendingRemoval: Book?
+    @State private var removal = PendingConfirmation<Book>()
 
     private let columns = [GridItem(.adaptive(minimum: 120, maximum: 160), spacing: 20)]
 
     var body: some View {
         ScrollView {
+            if library.access.isReadOnly {
+                Label(LibraryWriteAccess.readOnlyImportMessage, systemImage: "lock.fill")
+                    .font(.footnote)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .padding(.horizontal).padding(.top, 8)
+                    .accessibilityIdentifier("library.readOnlyNotice")
+            }
             if books.isEmpty {
-                EmptyLibraryView(onImport: onImport)
+                EmptyLibraryView(onImport: onImport, canImport: !library.access.isReadOnly)
                     .padding(.top, 80)
             } else {
                 if let continueBook = books.first(where: { ($0.progress?.fractionComplete ?? 0) > 0.001 }) {
@@ -31,9 +40,11 @@ struct LibraryView: View {
                         BookCoverCell(book: book)
                             .onTapGesture { onOpen(book) }
                             .contextMenu {
-                                Button(role: .destructive) {
-                                    bookPendingRemoval = book
-                                } label: { Label("Remove", systemImage: "trash") }
+                                if !library.access.isReadOnly {
+                                    Button(role: .destructive) {
+                                        removal.request(book)
+                                    } label: { Label("Remove", systemImage: "trash") }
+                                }
                             }
                     }
                 }
@@ -49,6 +60,7 @@ struct LibraryView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button(action: onImport) { Image(systemName: "plus") }
+                    .disabled(library.access.isReadOnly)
                     .accessibilityLabel("Add Book")
             }
             // Offered only while narration is still being prepared. Starting it here is the
@@ -66,16 +78,15 @@ struct LibraryView: View {
             LibrarySettingsView(library: library)
         }
         .confirmationDialog(
-            "Remove \u{201C}\(bookPendingRemoval?.title ?? "this book")\u{201D}?",
-            isPresented: Binding(get: { bookPendingRemoval != nil },
-                                 set: { if !$0 { bookPendingRemoval = nil } }),
+            "Remove \u{201C}\(removal.item?.title ?? "this book")\u{201D}?",
+            isPresented: Binding(get: { removal.isPending },
+                                 set: { if !$0 { removal.cancel() } }),
             titleVisibility: .visible
         ) {
             Button("Remove Book", role: .destructive) {
-                if let book = bookPendingRemoval { delete(book) }
-                bookPendingRemoval = nil
+                if let book = removal.confirm() { delete(book) }
             }
-            Button("Cancel", role: .cancel) { bookPendingRemoval = nil }
+            Button("Cancel", role: .cancel) { removal.cancel() }
         } message: {
             Text("This also deletes your reading position and bookmarks for it.")
         }
@@ -88,6 +99,8 @@ struct LibraryView: View {
     /// Removes the book. The library record goes first and must save; only then are the files
     /// deleted, so a failed save never leaves a book pointing at a missing file.
     private func delete(_ book: Book) {
+        // The stand-in library is read-only: a removal now would be undone when the real library opens.
+        guard !library.access.isReadOnly else { return }
         let epub = book.storedURL
         let cover = book.coverURL
         // Tell the narration pass first: a bake in flight must stop and its cache must go, or
@@ -262,19 +275,28 @@ private struct ContinueReadingCard: View {
 
 private struct EmptyLibraryView: View {
     let onImport: () -> Void
+    /// False while the library is locked (read-only stand-in): the shelf is not really empty.
+    let canImport: Bool
     var body: some View {
         VStack(spacing: 16) {
-            Image(systemName: "books.vertical")
+            Image(systemName: canImport ? "books.vertical" : "lock")
                 .font(.system(size: 56)).foregroundStyle(CadenceTheme.accent.opacity(0.7))
-            Text("Your library is empty").font(.title3.weight(.semibold))
-            Text("Add an EPUB from Files, or share one to Cadence\nfrom Mail, Messages, or Safari.")
-                .font(.subheadline).foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            Button(action: onImport) {
-                Label("Add a Book", systemImage: "plus")
-                    .padding(.horizontal, 8)
+            if canImport {
+                Text("Your library is empty").font(.title3.weight(.semibold))
+                Text("Add an EPUB from Files, or share one to Cadence\nfrom Mail, Messages, or Safari.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button(action: onImport) {
+                    Label("Add a Book", systemImage: "plus")
+                        .padding(.horizontal, 8)
+                }
+                .buttonStyle(.borderedProminent).tint(CadenceTheme.accent).padding(.top, 4)
+            } else {
+                Text("Your library is locked").font(.title3.weight(.semibold))
+                Text("Your books will appear when you unlock your iPhone.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
-            .buttonStyle(.borderedProminent).tint(CadenceTheme.accent).padding(.top, 4)
         }
     }
 }

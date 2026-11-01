@@ -32,6 +32,14 @@ struct ReadingPositionTests {
         #expect(ReadingPosition.fraction(chapterIndex: 1, chapterCount: 3, wordIndex: 0, wordCount: 1) == 1.0 / 3.0)
     }
 
+    /// Worf (TASK-008): a book whose last chapter is a single word never reached 100%.
+    @Test func aOneWordLastChapterFinishesTheBook() {
+        #expect(ReadingPosition.fraction(chapterIndex: 2, chapterCount: 3, wordIndex: 0, wordCount: 1) == 1.0)
+        #expect(ReadingPosition.fraction(chapterIndex: 0, chapterCount: 1, wordIndex: 0, wordCount: 1) == 1.0)
+        // A one-word chapter in the middle still counts as the start of its slice.
+        #expect(ReadingPosition.fraction(chapterIndex: 1, chapterCount: 3, wordIndex: 0, wordCount: 1) == 1.0 / 3.0)
+    }
+
     /// W8: scrolling with narration stopped saves a position, so closing the book keeps the place.
     @MainActor @Test func scrollingWhileStoppedSavesTheReadersPlace() async throws {
         let container = try ModelContainer(for: Schema([Book.self, ReadingProgress.self, Bookmark.self]),

@@ -32,7 +32,11 @@ final class LibraryStore {
     /// Carries the pass across foreground/background changes.
     let backgroundRunner: ProsodyBackgroundRunner
 
-    init() {
+    /// Whether the library can be written to; read-only while the stand-in store is active.
+    let access: LibraryWriteAccess
+
+    init(access: LibraryWriteAccess = LibraryWriteAccess()) {
+        self.access = access
         let pass = ProsodyPassCoordinator()
         let tasks = ProsodyBackgroundTasks(pass: pass)
         prosodyPass = pass

@@ -13,12 +13,12 @@ struct CadenceApp: App {
     /// Nil only when neither the saved library nor a fresh one could be opened (the app then
     /// shows `StoreFailureView` instead of crashing).
     @State private var modelContainer: ModelContainer?
-    /// True while an in-memory stand-in is open because the real store is unreadable for now.
-    @State private var storeDeferred = false
+    // Whether an in-memory stand-in is open (the real store is unreadable for now) is
+    // `library.access.isReadOnly`: the stand-in is read-only, and that state has one home.
     private let openFailure: PersistentStore.OpenFailure?
 
     @State private var library: LibraryStore
-    @State private var importer = BookImporter()
+    @State private var importer: BookImporter
     /// A pending "your library was moved aside" message, kept until the user dismisses it.
     @State private var recoveryNotice: String? = StoreRecoveryNoticeStore().pending()
     @Environment(\.scenePhase) private var scenePhase
@@ -43,12 +43,13 @@ struct CadenceApp: App {
             Log.library.fault("No usable library store: \(openFailure.reason, privacy: .public)")
         }
         _modelContainer = State(initialValue: container)
-        _storeDeferred = State(initialValue: deferred)
         openFailure = failure
         let modelContainer = container
         // BackgroundTasks launch handlers must be registered before launch finishes, which is
         // earlier than any view exists, so the library store is built here.
-        let library = LibraryStore()
+        let access = LibraryWriteAccess(isReadOnly: deferred)
+        let library = LibraryStore(access: access)
+        _importer = State(initialValue: BookImporter(access: access))
         if let modelContainer { library.narrationTasks.registerOvernight(container: modelContainer) }
         _library = State(initialValue: library)
     }
@@ -86,10 +87,10 @@ struct CadenceApp: App {
                 retryDeferredStore()
             }
             .alert("Library Not Readable Yet",
-                   isPresented: Binding(get: { storeDeferred }, set: { _ in })) {
+                   isPresented: Binding(get: { library.access.isReadOnly }, set: { _ in })) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text("Your library can't be read yet, usually because the device is locked. Nothing has been changed or moved. It will appear automatically once it can be read.")
+                Text(PersistentStore.Notice(kind: .deferred).message)
             }
             .alert("Your Library Was Reset",
                    isPresented: Binding(get: { recoveryNotice != nil },
@@ -104,7 +105,7 @@ struct CadenceApp: App {
     /// Re-opens the real store after a deferral. A second deferral keeps the stand-in; a real failure
     /// now takes the normal move-aside path inside `PersistentStore.open`.
     private func retryDeferredStore() {
-        guard storeDeferred else { return }
+        guard library.access.isReadOnly else { return }
         let schema = Schema([Book.self, ReadingProgress.self, Bookmark.self])
         switch PersistentStore.open(schema: schema, configuration: ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)) {
         case .success(let opened):
@@ -112,7 +113,7 @@ struct CadenceApp: App {
             if let notice = opened.notice { StoreRecoveryNoticeStore().save(notice.message); recoveryNotice = notice.message }
             library.narrationTasks.updateContainer(opened.container)
             modelContainer = opened.container
-            storeDeferred = false
+            library.access.setReadOnly(false)   // the real library is open: writes are safe again
         case .failure(let failure):
             Log.library.error("Deferred store retry failed: \(failure.reason, privacy: .public)")
         }

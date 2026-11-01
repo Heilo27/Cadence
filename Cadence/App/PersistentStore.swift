@@ -48,7 +48,7 @@ enum PersistentStore {
                 let place = "\(backup.deletingLastPathComponent().lastPathComponent)/\(backup.lastPathComponent)"
                 return "Cadence couldn't open your library, so it started a new, empty one. Your previous library was not deleted. It was moved to \"\(place)\" inside Cadence's app storage, where it can be recovered."
             case .deferred:
-                return "Your library can't be read yet, usually because the device is locked or storage is briefly busy. Nothing has been changed or moved. It will appear automatically once it can be read."
+                return "Your library can't be read yet, usually because the device is locked or storage is briefly busy. Nothing has been changed or moved, and adding books is off until it can be read. It will appear automatically once it can be read."
             case .temporary:
                 return "Cadence couldn't open your library, and couldn't set it aside safely. It is using a temporary library that will not be saved when you quit. Your existing data has not been changed. Restart Cadence, and contact support if this keeps happening."
             }
@@ -259,14 +259,20 @@ enum PersistentStore {
 
     // MARK: Moving files
 
-    /// Files that make up one SwiftData store next to `url`.
+    /// Files that make up one SwiftData store next to `url`: the store, its -wal and -shm, and the
+    /// support folder that holds externally stored blobs. SwiftData names that folder from the store
+    /// file's name WITHOUT its extension, with a leading dot and a `_SUPPORT` suffix
+    /// (`default.store` -> `.default_SUPPORT`, `my.library.sqlite` -> `.my.library_SUPPORT`,
+    /// `Noext` -> `.Noext_SUPPORT`; checked against a real SwiftData container on disk).
+    /// Files that do not exist are skipped by the mover, so listing one that is absent is harmless.
     static func storeFiles(for url: URL) -> [URL] {
         let dir = url.deletingLastPathComponent()
         let name = url.lastPathComponent
+        let supportName = ".\(url.deletingPathExtension().lastPathComponent)_SUPPORT"
         return [url,
                 dir.appendingPathComponent(name + "-wal"),
                 dir.appendingPathComponent(name + "-shm"),
-                dir.appendingPathComponent(".\(name)_SUPPORT", isDirectory: true)]
+                dir.appendingPathComponent(supportName, isDirectory: true)]
     }
 
     private static func uniqueBackupFolder(root: URL, now: Date, fileManager: FileManager) -> URL {

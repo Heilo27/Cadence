@@ -93,6 +93,15 @@ private struct ReaderContentView: View {
 
                 VStack {
                     if chromeVisible { topBar.transition(.move(edge: .top).combined(with: .opacity)) }
+                    if let notice = session.readOnlyNotice {
+                        Label(notice, systemImage: "lock.fill")
+                            .font(.footnote)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.regularMaterial)
+                            .foregroundStyle(settings.theme.ink)
+                            .accessibilityIdentifier("reader.readOnlyNotice")
+                    }
                     #if DEBUG
                     // Small dev badge: picked voice + current word. Remove before ship.
                     Text("⚙︎ \(session.activeEngineName) · w\(session.highlightedTokenIndex)")
