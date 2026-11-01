@@ -193,15 +193,13 @@ private func fold(_ s: String) -> String { s.lowercased().filter { $0.isLetter |
     ]
 
     @Test(arguments: nonBMP)
-    func nonBMPWordsAreNeverMisMappedButGoEmpty(c: Case) {
+    func nonBMPWordsKeepTheirTokenAndNeverMisMap(c: Case) {
         #expect(ProsodyGuard.isValidAnnotation(original: c.chapter, enriched: "<speak>\(c.speech)</speak>"), "guard must accept \(c.name)")
         guard let tokens = lay(c.chapter, c.words).alignedTokens(in: c.speech) else { return }
-        // never a WRONG word: the following word keeps its place, the non-BMP word is empty (no highlight)
+        // never a wrong word: the following word keeps its place and the non-BMP word is highlighted
         #expect(tokens.count == c.words.count)
         #expect(tokens.last?.text == "ran")
-        withKnownIssue("TASK-011 R2: all-non-BMP word yields an empty token (never highlighted)") {
-            #expect(tokens.first?.text.isEmpty == false)
-        }
+        #expect(tokens.first?.text.isEmpty == false)
     }
 
     @Test(arguments: guardAcceptedHazards)
@@ -215,24 +213,17 @@ private func fold(_ s: String) -> String { s.lowercased().filter { $0.isLetter |
         }
     }
 
-    // Confirmed defects (known issues): the guard accepts, the aligner cannot place the words.
-    // When fixed these stop recording and Swift Testing flags the stale marker: remove it then.
+    // The guard accepts these; the aligner must place the words (canonical equivalence, non-BMP letters).
     @Test func canonicallyEquivalentSpeechTextShouldAlignNotRefuse() {
         let nfc = lay("caf\u{00E9} open", ["caf\u{00E9}", "open"])
-        withKnownIssue("TASK-011 R2: guard accepts NFC/NFD speech text, aligner refuses, so the sentence loses its highlight (and assertionFailure traps a Debug build)") {
-            #expect(nfc.alignedTokens(in: "cafe\u{0301} open")?.map(\.text) == ["cafe\u{0301}", "open"])
-        }
+        #expect(nfc.alignedTokens(in: "cafe\u{0301} open")?.map(\.text) == ["cafe\u{0301}", "open"])
         let nfd = lay("cafe\u{0301} open", ["cafe\u{0301}", "open"])
-        withKnownIssue("TASK-011 R2: NFD chapter, NFC speech text") {
-            #expect(nfd.alignedTokens(in: "caf\u{00E9} open")?.map(\.text) == ["caf\u{00E9}", "open"])
-        }
+        #expect(nfd.alignedTokens(in: "caf\u{00E9} open")?.map(\.text) == ["caf\u{00E9}", "open"])
     }
 
     @Test func wordsOfNonBMPLettersShouldKeepTheirTokenNotGoEmpty() {
         let l = lay("\u{10400}\u{10401} ran", ["\u{10400}\u{10401}", "ran"])
-        withKnownIssue("TASK-011 R2: key() skips surrogate pairs, so an all-non-BMP word becomes an empty token (never highlighted)") {
-            #expect(l.alignedTokens(in: "\u{10428}\u{10429} ran")?.map(\.text) == ["\u{10428}\u{10429}", "ran"])
-        }
+        #expect(l.alignedTokens(in: "\u{10428}\u{10429} ran")?.map(\.text) == ["\u{10428}\u{10429}", "ran"])
     }
 
     // The aligner must not accept what the guard rejects when the difference is a real letter change in the BMP.
