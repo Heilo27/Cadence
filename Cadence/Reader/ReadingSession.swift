@@ -329,12 +329,37 @@ final class ReadingSession {
         isLoading = true
         loadError = nil
         let url = book.storedURL
+        // Books saved before the extraction fixes hold positions into the OLD text: rebuild that text
+        // once and move the saved places onto the new one (PositionMigration).
+        let marker = PositionMigration.Marker.standard
+        let migrating = marker.needsMigration(bookID: book.id, addedAt: book.addedAt)
+        let hasPlace = book.progress != nil || !book.bookmarks.isEmpty
         do {
-            let doc = try await Task.detached(priority: .userInitiated) {
-                try EPUBParser.parse(url: url)
+            let (doc, legacy) = try await Task.detached(priority: .userInitiated) {
+                let doc = try EPUBParser.parse(url: url)
+                let legacy = (migrating && hasPlace) ? LegacyExtraction.chapters(url: url) : []
+                return (doc, legacy)
             }.value
             self.document = doc
             self.book.chapterCount = doc.chapters.count
+            if migrating {
+                if hasPlace {
+                    switch PositionMigration.migrate(book: book, legacy: legacy, new: doc.chapters.map(ChapterWords.init),
+                                                     context: context, marker: marker) {
+                    case .success(let position):
+                        if let position {
+                            chapterIndex = position.chapter
+                            highlightedTokenIndex = position.word
+                        }
+                    case .failure(let error):
+                        // Not marked migrated: the next open tries again from the untouched positions.
+                        Log.reader.error("Position migration failed: \(error.localizedDescription, privacy: .public)")
+                    }
+                } else {
+                    // Nothing saved to move; later saves are in the new coordinates.
+                    marker.markMigrated(bookID: book.id)
+                }
+            }
             if !doc.chapters.indices.contains(chapterIndex) { chapterIndex = 0 }
             self.book.lastOpenedAt = .now
             try? context.save()

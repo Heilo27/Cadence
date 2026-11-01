@@ -23,6 +23,10 @@ struct Chapter: Identifiable {
     /// can highlight exactly the word being spoken, and the speech engine can
     /// map its spoken-range callbacks back to a token.
     let words: [WordToken]
+
+    /// The spine `idref` this chapter came from: stable across extraction changes, so a saved
+    /// position can be matched to the same chapter in a re-parse (see `PositionMigration`).
+    var sourceID: String = ""
 }
 
 /// A single spoken/readable word and where it lives in the chapter text.

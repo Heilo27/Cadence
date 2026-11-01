@@ -23,35 +23,40 @@ enum XMLScan {
         return delegate.text?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// manifest: id -> (href, media-type)
-    static func manifestItems(in data: Data) -> [String: (href: String, mediaType: String)] {
-        let delegate = ManifestSpineFinder()
+    /// The OPF package: manifest (in document order), spine, and the legacy `<meta name="cover">` id.
+    /// One SAX pass; nothing here is keyed by a Dictionary, so every order is the file's order.
+    static func package(in data: Data) -> OPFPackage {
+        let delegate = PackageFinder()
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = false
         parser.delegate = delegate
         parser.parse()
-        return delegate.manifest
+        return OPFPackage(manifest: delegate.manifest, spine: delegate.spine, metaCoverID: delegate.coverID)
     }
+}
 
-    /// spine: ordered list of idrefs.
-    static func spineItemRefs(in data: Data) -> [String] {
-        let delegate = ManifestSpineFinder()
-        let parser = XMLParser(data: data)
-        parser.shouldProcessNamespaces = false
-        parser.delegate = delegate
-        parser.parse()
-        return delegate.spine
-    }
+/// One `<item>` of the OPF manifest.
+struct ManifestItem {
+    let id: String
+    let href: String
+    let mediaType: String
+    /// EPUB3 `properties` tokens (e.g. `cover-image`, `nav`).
+    let properties: [String]
+}
 
-    /// <meta name="cover" content="..."> → cover id
-    static func metaCoverID(in data: Data) -> String? {
-        let delegate = MetaCoverFinder()
-        let parser = XMLParser(data: data)
-        parser.shouldProcessNamespaces = false
-        parser.delegate = delegate
-        parser.parse()
-        return delegate.coverID
-    }
+/// One `<itemref>` of the OPF spine. `linear` is false for `linear="no"` (auxiliary content).
+struct SpineRef {
+    let idref: String
+    let linear: Bool
+}
+
+struct OPFPackage {
+    let manifest: [ManifestItem]
+    let spine: [SpineRef]
+    let metaCoverID: String?
+
+    /// The manifest item with this id (the first, if the file repeats an id).
+    func item(id: String) -> ManifestItem? { manifest.first { $0.id == id } }
 }
 
 // MARK: - Delegates
@@ -92,9 +97,10 @@ private final class ElementTextFinder: NSObject, XMLParserDelegate {
     }
 }
 
-private final class ManifestSpineFinder: NSObject, XMLParserDelegate {
-    var manifest: [String: (href: String, mediaType: String)] = [:]
-    var spine: [String] = []
+private final class PackageFinder: NSObject, XMLParserDelegate {
+    var manifest: [ManifestItem] = []
+    var spine: [SpineRef] = []
+    var coverID: String?
 
     func parser(_ parser: XMLParser, didStartElement elementName: String,
                 namespaceURI: String?, qualifiedName qName: String?,
@@ -102,24 +108,19 @@ private final class ManifestSpineFinder: NSObject, XMLParserDelegate {
         switch elementName.localName {
         case "item":
             if let id = attributeDict["id"], let href = attributeDict["href"] {
-                manifest[id] = (href, attributeDict["media-type"] ?? "")
+                manifest.append(ManifestItem(
+                    id: id, href: href, mediaType: attributeDict["media-type"] ?? "",
+                    properties: (attributeDict["properties"] ?? "").split(whereSeparator: \.isWhitespace).map(String.init)))
             }
         case "itemref":
-            if let idref = attributeDict["idref"] { spine.append(idref) }
+            if let idref = attributeDict["idref"] {
+                let linear = attributeDict["linear"]?.trimmingCharacters(in: .whitespaces).lowercased() != "no"
+                spine.append(SpineRef(idref: idref, linear: linear))
+            }
+        case "meta":
+            if coverID == nil, attributeDict["name"] == "cover" { coverID = attributeDict["content"] }
         default:
             break
-        }
-    }
-}
-
-private final class MetaCoverFinder: NSObject, XMLParserDelegate {
-    var coverID: String?
-    func parser(_ parser: XMLParser, didStartElement elementName: String,
-                namespaceURI: String?, qualifiedName qName: String?,
-                attributes attributeDict: [String: String]) {
-        if coverID == nil, elementName.localName == "meta",
-           attributeDict["name"] == "cover" {
-            coverID = attributeDict["content"]
         }
     }
 }
