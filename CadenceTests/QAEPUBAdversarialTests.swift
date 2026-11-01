@@ -666,6 +666,50 @@ struct QAMigrationFidelityTests {
     }
 }
 
+// Mapper cases built from literal word lists, for the paths the EPUB fixture cannot reach cheaply.
+struct QAMigrationMapperTests {
+    private func words(_ prefix: String, _ n: Int) -> [String] { (0..<n).map { "\(prefix)\($0)" } }
+
+    // OC AC7. The same spine item listed twice pairs occurrence-to-occurrence. Red if every legacy
+    // occurrence is sent to the first new one (the second visit would resume in the first).
+    @Test func repeatedSpineItemPairsOccurrenceToOccurrence() {
+        let x = words("x", 12)
+        let legacy = [ChapterWords(sourceID: "x", words: x), ChapterWords(sourceID: "y", words: ["y0"]),
+                      ChapterWords(sourceID: "x", words: x)]
+        let new = [ChapterWords(sourceID: "x", words: x), ChapterWords(sourceID: "x", words: x)]
+        #expect(PositionMigration.map(QPos(chapter: 2, word: 4), legacy: legacy, new: new) == QPos(chapter: 1, word: 4))
+        #expect(PositionMigration.map(QPos(chapter: 0, word: 4), legacy: legacy, new: new) == QPos(chapter: 0, word: 4))
+    }
+
+    // OC AC7. Junk removed from the MIDDLE of a chapter: a place BEFORE the junk must stay put (a plain
+    // length shift would move it back by the junk's size). Red if the text-anchor search is removed.
+    @Test func placeBeforeRemovedJunkStaysOnItsWord() {
+        let head = words("a", 20), tail = words("b", 20), junk = words("junk", 10)
+        let legacy = [ChapterWords(sourceID: "c", words: head + junk + tail)]
+        let new = [ChapterWords(sourceID: "c", words: head + tail)]
+        #expect(PositionMigration.map(QPos(chapter: 0, word: 5), legacy: legacy, new: new) == QPos(chapter: 0, word: 5))
+        #expect(PositionMigration.map(QPos(chapter: 0, word: 33), legacy: legacy, new: new) == QPos(chapter: 0, word: 23)) // "b3"
+    }
+
+    // OC AC7. A saved word that repeats ("x" every other word) with junk both before and after the real
+    // text: only the surrounding words say which "x" it was. Red if the multi-word anchor is removed
+    // (the single-word fallback would pick the "x" nearest the length-shifted index).
+    @Test func repeatedWordIsDisambiguatedByItsNeighbours() {
+        let text = (0..<10).flatMap { ["x", "w\($0)"] }
+        let legacy = [ChapterWords(sourceID: "c", words: words("lead", 5) + text + words("tail", 10))]
+        let new = [ChapterWords(sourceID: "c", words: text)]
+        #expect(PositionMigration.map(QPos(chapter: 0, word: 17), legacy: legacy, new: new) == QPos(chapter: 0, word: 12))
+    }
+
+    // OC AC7 (boundary). Nothing in the saved neighbourhood survives: fall back to the same distance
+    // from the start, shifted by the chapter's length change. Red if the length change is ignored.
+    @Test func unrecognisableTextFallsBackByTheLengthChange() {
+        let legacy = [ChapterWords(sourceID: "c", words: words("p", 10))]
+        let new = [ChapterWords(sourceID: "c", words: words("q", 12))]
+        #expect(PositionMigration.map(QPos(chapter: 0, word: 5), legacy: legacy, new: new) == QPos(chapter: 0, word: 7))
+    }
+}
+
 // The load() path: ReadingSession decides whether to migrate and applies it to the stored models.
 @MainActor
 struct QAMigrationSessionTests {
