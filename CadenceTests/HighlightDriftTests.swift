@@ -48,9 +48,18 @@ enum DriftProbe {
         "a?\n",
     ]
 
-    @Test(arguments: HighlightDriftTests.fixtures)
+    /// Each fixture sits inside running text, the way it does in a chapter, because that is where
+    /// the old per-fragment tokenization disagreed with the chapter's.
+    nonisolated static let embedded: [String] = fixtures.flatMap { f in
+        ["He looked up. " + f + "She left.", "Mr. Smith left. " + f + "\u{201C}Fine,\u{201D} he said.\n\nDone."]
+    }
+
+    @Test(arguments: HighlightDriftTests.embedded)
     func fixtureSentencesStayOnTheChapterWordList(text: String) {
         #expect(DriftProbe.problems(text: text) == [], "\(text.debugDescription)")
+        // And resumed from the word after the fixture's neighbours, wherever it falls.
+        let count = Tokenizer.tokenize(text).count
+        for start in 1..<count { #expect(DriftProbe.problems(text: text, from: start) == [], "\(text.debugDescription) from \(start)") }
     }
 
     @Test func fixturesInsideLongerRunsStayOnTheChapterWordList() {
@@ -102,5 +111,51 @@ enum DriftProbe {
         }
         #expect(chapters > 0)
         #expect(drifting.isEmpty, "\(url.lastPathComponent): \(drifting.count) of \(chapters) drift; first: \(drifting.prefix(3))")
+    }
+
+    // The sentence's SSML map must hold exactly the chapter words the sentence claims, in order.
+    @Test func ssmlMapHoldsTheSentencesChapterWords() {
+        let text = "He looked up. \u{201C}I\u{2019}m sorry?\u{201D} she said. \u{201C}R.A.B.?\u{201D} he asked.\n\nA test? a?\nDone."
+        #expect(SpeechPathProbe.problems(text: text) == [])
+    }
+
+    @Test(.enabled(if: BookCorpus.present), arguments: BookCorpus.epubs)
+    func realBookSentencesMapOntoTheirChapterWords(url: URL) throws {
+        var bad: [String] = []
+        var sentences = 0
+        for chapter in try EPUBParser.parse(url: url).chapters {
+            let p = SpeechPathProbe.problems(text: chapter.plainText)
+            sentences += 1
+            if !p.isEmpty { bad.append("\(chapter.title): \(p.first ?? "")") }
+        }
+        #expect(sentences > 0)
+        #expect(bad.isEmpty, "\(url.lastPathComponent): \(bad.count) chapters; first: \(bad.prefix(3))")
+    }
+}
+
+/// The two places a sentence's words reach the speech engine: the SSML offset map, and each
+/// dialogue piece's own map. Both must carry the chapter words, never a re-tokenization.
+@MainActor
+enum SpeechPathProbe {
+    static func problems(text: String) -> [String] {
+        let words = Tokenizer.tokenize(text)
+        let sentences = SentenceChunker.sentences(text: text, tokens: words, from: 0)
+        let scans = DialogueSplitter.scans(for: sentences, within: sentences)
+        var out: [String] = []
+        for (i, s) in sentences.enumerated() {
+            let want = words[s.firstTokenIndex..<(s.firstTokenIndex + s.tokenCount)].map(\.text)
+            let whole = SSMLOffsetMap(source: ProsodyEnricher.wrap(s.text), words: s.layout).tokens.map(\.text)
+            if whole != want { out.append("sentence \(i) \(s.text.debugDescription): map \(whole) != chapter \(want)") }
+
+            var got: [String] = []
+            for piece in DialogueSplitter.pieces(for: s, scan: scans[i]) {
+                let m = SSMLOffsetMap(source: ProsodyEnricher.wrap(piece.text), words: piece.layout).tokens.map(\.text)
+                if m.count != piece.tokenCount { out.append("sentence \(i) piece \(piece.text.debugDescription): map \(m.count) != tokenCount \(piece.tokenCount)") }
+                if piece.firstTokenOffset != got.count { out.append("sentence \(i) piece starts at \(piece.firstTokenOffset), expected \(got.count)") }
+                got += m
+            }
+            if got != want { out.append("sentence \(i) pieces carry \(got) != chapter \(want)") }
+        }
+        return out
     }
 }
