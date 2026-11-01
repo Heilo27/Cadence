@@ -66,7 +66,6 @@ struct PlaybackBar: View {
                         }
                     }
                 }
-                .disabled(session.playbackPhase.isPreparing)
                 .accessibilityLabel(playAccessibilityLabel)
 
                 Menu {
@@ -112,7 +111,7 @@ struct PlaybackBar: View {
     }
 
     private var playAccessibilityLabel: String {
-        if session.playbackPhase.isPreparing { return "Preparing audio" }
+        if session.playbackPhase.isPreparing { return "Cancel preparing" }
         return session.isPlaying ? "Pause" : "Play"
     }
 

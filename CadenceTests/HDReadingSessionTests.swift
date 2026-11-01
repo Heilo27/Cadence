@@ -14,15 +14,32 @@ struct HDReadingSessionTests {
     nonisolated static let keys = [HDVoiceSettings.enabledKey, HDVoiceSettings.attemptDepthKey,
                                HDVoiceSettings.autoDisabledReasonKey, HDVoiceSettings.lastFailureKey]
 
-    @MainActor private final class Env {
+    @MainActor final class Env {
         let container: ModelContainer
+        let library = LibraryStore()
         let session: ReadingSession
         let epub: URL
         let fakeModelsRoot: URL?
         let saved: [String: Any?]
         let settings = HDVoiceSettings()   // .standard, same store the session reads
+        nonisolated static let fakeMarker = ".cadence-test-fake-models"
 
-        init(installModels: Bool, enabled: Bool?) throws {
+        /// Ours if it carries the marker, or (left by a build from before the marker existed)
+        /// if no file in it is bigger than the 1-byte stand-ins. Real models are hundreds of MB.
+        nonisolated static func isLeftoverFake(_ root: URL) -> Bool {
+            let fm = FileManager.default
+            guard fm.fileExists(atPath: root.path) else { return false }
+            if fm.fileExists(atPath: root.appendingPathComponent(fakeMarker).path) { return true }
+            let files = fm.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey])
+            for case let url as URL in files ?? FileManager.DirectoryEnumerator() {
+                let v = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                if v?.isRegularFile == true, (v?.fileSize ?? .max) > 16 { return false }
+            }
+            return true
+        }
+
+        init(installModels: Bool, enabled: Bool?, notificationCenter: NotificationCenter = .default,
+             hdEngineFactory: ((HDVoiceModelStore) -> PocketSpeechEngine)? = nil) throws {
             saved = Dictionary(uniqueKeysWithValues: HDReadingSessionTests.keys.map { ($0, UserDefaults.standard.object(forKey: $0)) })
             for k in HDReadingSessionTests.keys { UserDefaults.standard.removeObject(forKey: k) }
             if let enabled { UserDefaults.standard.set(enabled, forKey: HDVoiceSettings.enabledKey) }
@@ -30,7 +47,14 @@ struct HDReadingSessionTests {
             var created: URL?
             if installModels {
                 let root = HDVoiceModelStore.defaultRoot
+                // A host that crashed mid-test leaves its fake models behind (tearDown never
+                // ran), and the guard below would then fail every later run. Wipe what is
+                // provably ours; anything else is real and is never touched.
+                if Self.isLeftoverFake(root) { try FileManager.default.removeItem(at: root) }
                 try #require(!FileManager.default.fileExists(atPath: root.path), "real HD models present; refusing to touch them")
+                // Marker first, so a crash at any later point still leaves a wipeable directory.
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                try Data().write(to: root.appendingPathComponent(Self.fakeMarker))
                 let lang = HDVoiceModelStore.languageRoot(in: root)
                 for m in HDVoiceModelStore.requiredModels {
                     try FileManager.default.createDirectory(at: lang.appendingPathComponent(m), withIntermediateDirectories: true)
@@ -57,7 +81,8 @@ struct HDReadingSessionTests {
             let context = ModelContext(container)
             let book = Book(title: "HD Test", author: "QA", storedFilename: name)
             context.insert(book)
-            session = ReadingSession(book: book, context: context, library: LibraryStore())
+            session = ReadingSession(book: book, context: context, library: library,
+                                     notificationCenter: notificationCenter, hdEngineFactory: hdEngineFactory)
         }
 
         func loadAndPickBigChapter() async throws {

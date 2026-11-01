@@ -74,7 +74,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     private var produceCursor = 0          // next sentence to enrich+enqueue
     private var currentGender: VoiceGender = .female
     private var baseRate: Double = 1.0
-    private var runID = 0                    // invalidates stale producer tasks on stop
+    private(set) var runID = 0               // invalidates stale producer tasks on stop; speak() bumps it, resume() does not
 
     var onWord: ((SpokenWord) -> Void)?
     var onFinishChapter: (() -> Void)?
@@ -85,26 +85,48 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     var isAvailable: Bool { true }
     var isSpeaking: Bool { synth.isSpeaking }
 
+    /// How this engine takes and gives up the shared audio session. A seam so tests can
+    /// see when it happens; production uses `.system`.
+    struct SessionControl: Sendable {
+        var activate: @Sendable () throws -> Void
+        var deactivate: @Sendable () throws -> Void
+
+        /// Route audio as a PRIMARY playback app so we own the lock-screen / Control
+        /// Center "Now Playing" slot. `.duckOthers` was demoting us to a secondary
+        /// sound (ducking others but never taking the now-playing slot), which is why
+        /// no lock-screen controls appeared. Plain `.playback` + `.spokenAudio` makes
+        /// us the active audio app and keeps playing with the screen locked.
+        static let system = SessionControl(
+            activate: {
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.playback, mode: .spokenAudio)
+                try session.setActive(true)
+            },
+            deactivate: {
+                try AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+            })
+    }
+    var sessionControl = SessionControl.system
+
     override init() {
         super.init()
         synth.delegate = self
-        configureAudioSession()
+        activateAudioSession()
     }
 
-    /// Route audio as a PRIMARY playback app so we own the lock-screen / Control
-    /// Center "Now Playing" slot. `.duckOthers` was demoting us to a secondary
-    /// sound (ducking others but never taking the now-playing slot), which is why
-    /// no lock-screen controls appeared. Plain `.playback` + `.spokenAudio` makes
-    /// us the active audio app and keeps playing with the screen locked.
-    private func configureAudioSession() {
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio)
-        try? session.setActive(true)
+    /// Take the shared audio session. Called before every `speak` and `resume`, because
+    /// the session is inactive after `deactivateAudioSession()`, after an interruption
+    /// (call, Siri, alarm), and after the HD engine released it. Failure is logged, not
+    /// fatal: the synthesizer may still be able to speak.
+    private func activateAudioSession() {
+        do { try sessionControl.activate() }
+        catch { Log.speech.error("AppleSpeech: audio session activation failed: \(error.localizedDescription, privacy: .public)") }
     }
 
     func speak(text: String, tokens: [WordToken], from startTokenIndex: Int,
                rate: Double, gender: VoiceGender) {
         stop()
+        activateAudioSession()
         didBegin = false
         currentGender = gender
         baseRate = rate
@@ -125,7 +147,17 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
             ? whole : SentenceChunker.sentences(text: text, tokens: tokens, from: startTokenIndex)
         prosodyContexts = ProsodyContext.contexts(for: sentences, within: whole)
         dialogueScans = dialogueVoice == nil ? [] : DialogueSplitter.scans(for: sentences, within: whole)
-        guard !sentences.isEmpty else { onFinishChapter?(); return }
+        guard !sentences.isEmpty else {
+            // Nothing to say. Report it asynchronously like the HD engine does, so the
+            // caller never sees `onFinishChapter` re-enter `speak` (a run of empty
+            // chapters would otherwise recurse), and a `stop()` right after cancels it.
+            let emptyRun = runID
+            Task { @MainActor [weak self] in
+                guard let self, self.runID == emptyRun else { return }
+                self.onFinishChapter?()
+            }
+            return
+        }
         produceCursor = 0
         runID += 1
         let myRun = runID
@@ -141,7 +173,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
 
     /// True while paused. While paused the producer stops enqueuing and the
     /// per-finish refill is suppressed, so audio can't roll on after the tap.
-    private var paused = false
+    private(set) var paused = false
 
     /// Enrich and enqueue sentences until we're `depth` ahead of the current
     /// playback point (or the chapter ends). Called at start and each time an
@@ -232,6 +264,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     }
     func resume() {
         paused = false
+        activateAudioSession()
         synth.continueSpeaking()
         // Top the buffer back up in case it drained while paused.
         fillBuffer(upTo: lookAhead, run: runID)
@@ -248,7 +281,8 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     }
 
     func deactivateAudioSession() {
-        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        do { try sessionControl.deactivate() }
+        catch { Log.speech.error("AppleSpeech: audio session deactivation failed: \(error.localizedDescription, privacy: .public)") }
     }
 
     // MARK: Voice selection
