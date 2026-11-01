@@ -12,6 +12,19 @@ struct Sentence: Equatable {
     let tokenCount: Int
     /// What follows this sentence in the chapter (drives the pause after it).
     var pauseAfter: PauseShaper.Boundary = .sentence
+    /// UTF-16 span inside `text` of each of the chapter's words this sentence holds (so
+    /// `tokenCount` of them). Taken from `chapter.words`, never from re-tokenizing `text`.
+    /// Required: a sentence cannot be built without saying where its words are.
+    var wordSpans: [Range<Int>]
+
+    /// The chapter's words inside this sentence.
+    var layout: WordLayout { WordLayout(text: text, spans: wordSpans) }
+
+    /// The spans are derived from the text and the chapter, so they do not take part.
+    static func == (a: Sentence, b: Sentence) -> Bool {
+        a.text == b.text && a.firstTokenIndex == b.firstTokenIndex
+            && a.tokenCount == b.tokenCount && a.pauseAfter == b.pauseAfter
+    }
 }
 
 /// Splits chapter text into sentences for streaming speech, tracking each
@@ -30,57 +43,103 @@ enum SentenceChunker {
     /// `SentenceBoundary.missedSplitPoints` says a real sentence ends.
     /// Fragments are never merged across a blank line (paragraph, heading, dinkus),
     /// including one that `.bySentences` reports as its own whitespace-only fragment.
+    ///
+    /// Words are counted from `tokens` (the chapter's own), never by tokenizing a fragment:
+    /// a fragment owns the chapter words that start inside it, and `wordSpans` records where.
     static func sentences(text: String, tokens: [WordToken], from startTokenIndex: Int) -> [Sentence] {
         guard startTokenIndex >= 0, startTokenIndex < tokens.count else { return [] }
         let startOffset = openerStart(before: tokens[startTokenIndex].range.lowerBound, in: text)
         let slice = String(text[startOffset...])
 
-        var fragments: [(text: String, count: Int)] = []
+        // Chapter words not yet given to a fragment, positioned in UTF-16 units of `slice`.
+        var tokenOffsets = UTF16Offsets(text, from: startOffset)
+        var nextToken = startTokenIndex
+        /// Spans (relative to `lo`) of the unclaimed words that start before `hi`.
+        func claimWords(from lo: Int, to hi: Int) -> [Range<Int>] {
+            var spans: [Range<Int>] = []
+            while nextToken < tokens.count {
+                let start = tokenOffsets.offset(of: tokens[nextToken].range.lowerBound)
+                guard start < hi else { break }
+                let end = tokenOffsets.offset(of: tokens[nextToken].range.upperBound)
+                let from = max(start - lo, 0)
+                spans.append(from..<max(min(end, hi) - lo, from))
+                nextToken += 1
+            }
+            return spans
+        }
+
+        var fragments: [(text: String, spans: [Range<Int>])] = []
         // Whitespace (or punctuation-only) fragments skipped since the last real one;
         // they can hold the newline that makes the next break a paragraph break.
         var skipped = ""
+        var sliceOffsets = UTF16Offsets(slice, from: slice.startIndex)
         slice.enumerateSubstrings(in: slice.startIndex..<slice.endIndex,
-                                  options: [.bySentences, .localized]) { fragment, _, _, _ in
+                                  options: [.bySentences, .localized]) { fragment, fragmentRange, _, _ in
             guard let fragment else { return }
-            for sentence in splitMissed(fragment) {
-                let count = sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? 0 : Tokenizer.tokenize(sentence).count
-                guard count > 0 else { skipped += sentence; continue }
+            let fragmentStart = sliceOffsets.offset(of: fragmentRange.lowerBound)
+            for (sentence, inFragment) in splitMissed(fragment) {
+                let lo = fragmentStart + inFragment
+                let spans = sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? [] : claimWords(from: lo, to: lo + sentence.utf16.count)
+                guard !spans.isEmpty else { skipped += sentence; continue }
                 if let last = fragments.last, shouldMerge(previous: last.text + skipped, next: sentence) {
-                    fragments[fragments.count - 1] = (last.text + skipped + sentence, last.count + count)
+                    let shift = (last.text + skipped).utf16.count
+                    fragments[fragments.count - 1] = (last.text + skipped + sentence,
+                                                      last.spans + spans.map { ($0.lowerBound + shift)..<($0.upperBound + shift) })
                 } else {
                     // A lone mark with no words ("“", "(", ")") is spoken text, so it travels
                     // with a sentence: a closer with the one before, an opener with the next.
                     var next = sentence
+                    var nextSpans = spans
                     if hasMarks(skipped) {
                         if startsWithCloser(skipped), let last = fragments.last {
-                            fragments[fragments.count - 1] = (last.text + skipped, last.count)
+                            fragments[fragments.count - 1] = (last.text + skipped, last.spans)
                         } else {
                             next = skipped + sentence
+                            let shift = skipped.utf16.count
+                            nextSpans = spans.map { ($0.lowerBound + shift)..<($0.upperBound + shift) }
                         }
                     }
-                    fragments.append((next, count))
+                    fragments.append((next, nextSpans))
                 }
                 skipped = ""
             }
         }
         // Marks left over at the very end of the text close the last sentence.
         if hasMarks(skipped), let last = fragments.last {
-            fragments[fragments.count - 1] = (last.text + skipped, last.count)
+            fragments[fragments.count - 1] = (last.text + skipped, last.spans)
         }
 
         var result: [Sentence] = []
         var tokenCursor = startTokenIndex
         for f in fragments {
-            let lastTok = tokenCursor + f.count - 1
-            let nextTok = tokenCursor + f.count
+            let count = f.spans.count
+            let lastTok = tokenCursor + count - 1
+            let nextTok = tokenCursor + count
             let gap: Substring? = (lastTok < tokens.count && nextTok < tokens.count)
                 ? text[tokens[lastTok].range.upperBound..<tokens[nextTok].range.lowerBound] : nil
-            result.append(Sentence(text: f.text, firstTokenIndex: tokenCursor, tokenCount: f.count,
-                                   pauseAfter: boundary(after: f.text, gap: gap)))
-            tokenCursor += f.count
+            result.append(Sentence(text: f.text, firstTokenIndex: tokenCursor, tokenCount: count,
+                                   pauseAfter: boundary(after: f.text, gap: gap), wordSpans: f.spans))
+            tokenCursor += count
         }
         return result
+    }
+
+    /// UTF-16 offsets of increasing string positions, measured from where it starts. Moving
+    /// forward costs only the step, so a pass over a chapter stays linear.
+    private struct UTF16Offsets {
+        private let units: String.UTF16View
+        private var index: String.Index
+        private var position = 0
+        init(_ string: String, from start: String.Index) {
+            units = string.utf16
+            index = start
+        }
+        mutating func offset(of target: String.Index) -> Int {
+            position += units.distance(from: index, to: target)
+            index = target
+            return position
+        }
     }
 
     // MARK: Lone marks
@@ -131,14 +190,18 @@ enum SentenceChunker {
         return SentenceBoundary.periodContinues(word: lastWord, next: nextWord)
     }
 
-    /// `.bySentences` fragment, cut again where it kept two real sentences together.
-    private static func splitMissed(_ fragment: String) -> [String] {
+    /// `.bySentences` fragment, cut again where it kept two real sentences together. Each cut
+    /// piece comes with its UTF-16 offset inside the fragment.
+    private static func splitMissed(_ fragment: String) -> [(text: String, offset: Int)] {
         let points = SentenceBoundary.missedSplitPoints(in: fragment)
-        guard !points.isEmpty else { return [fragment] }
-        var out: [String] = []
+        guard !points.isEmpty else { return [(fragment, 0)] }
+        var out: [(String, Int)] = []
         var start = fragment.startIndex
-        for p in points { out.append(String(fragment[start..<p])); start = p }
-        out.append(String(fragment[start...]))
+        for p in points {
+            out.append((String(fragment[start..<p]), fragment.utf16.distance(from: fragment.startIndex, to: start)))
+            start = p
+        }
+        out.append((String(fragment[start...]), fragment.utf16.distance(from: fragment.startIndex, to: start)))
         return out
     }
 

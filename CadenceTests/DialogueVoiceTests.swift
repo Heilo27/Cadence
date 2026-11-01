@@ -64,7 +64,8 @@ struct DialogueVoiceTests {
             for piece in pieces {
                 let ctx = AppleSpeechEngine.UtteranceContext(
                     baseTokenIndex: sent.firstTokenIndex + piece.firstTokenOffset,
-                    strippedText: piece.text, isLast: false, endsSentence: piece.endsSentence)
+                    strippedText: piece.text, isLast: false, endsSentence: piece.endsSentence,
+                    words: piece.layout)
                 for (k, tok) in Tokenizer.tokenize(piece.text).enumerated() {
                     let ns = NSRange(tok.range, in: piece.text)
                     let global = try #require(AppleSpeechEngine.globalToken(forNSRange: ns, in: ctx))

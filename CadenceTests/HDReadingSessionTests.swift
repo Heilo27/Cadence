@@ -130,7 +130,15 @@ struct HDReadingSessionTests {
     // Req 5: failure -> Apple from same word, reason recorded, no HD retry until toggled off/on.
     // Red if handleHDFailure drops hdFellBack = true, lastFailure, or the Apple switch.
     @Test func hdFailureFallsBackToAppleRecordsReasonAndDoesNotRetryUntilToggled() async throws {
-        let env = try Env(installModels: true, enabled: true)
+        // The real synthesizer on the fake models (so the load really fails and the crash
+        // sentinel is really bracketed), but a stub output: the real one starts an
+        // AVAudioEngine, which on the simulator can block the main thread for good in the
+        // audio daemon ("fetchWorkgroup: RPC timeout").
+        let output = InterruptionOutput()
+        let env = try Env(installModels: true, enabled: true, hdEngineFactory: { store in
+            PocketSpeechEngine(synthesizer: FluidPocketSynthesizer(directory: store.rootDirectory),
+                               aligner: nil, output: output)
+        })
         try await env.loadAndPickBigChapter()
         env.session.play()
         #expect(env.session.playbackPhase == .preparingVoice)     // HD was chosen (fake models fail to load)

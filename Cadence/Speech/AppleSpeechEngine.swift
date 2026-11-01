@@ -35,13 +35,22 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
         /// (tags and entities included), not `strippedText`. nil for plain-text utterances,
         /// whose ranges do index `strippedText`.
         let ssmlMap: SSMLOffsetMap?
+        /// `words` places the chapter's own words in the spoken text. It is required: the text is
+        /// never tokenized on its own, because that drifts off the chapter's words.
         init(baseTokenIndex: Int, strippedText: String, isLast: Bool, remap: [Int]? = nil,
-             endsSentence: Bool = true, ssmlSource: String? = nil) {
+             endsSentence: Bool = true, ssmlSource: String? = nil, words: WordLayout) {
             self.endsSentence = endsSentence
-            self.ssmlMap = ssmlSource.map(SSMLOffsetMap.init(source:))
+            self.ssmlMap = ssmlSource.map { SSMLOffsetMap(source: $0, words: words) }
             self.baseTokenIndex = baseTokenIndex
             self.strippedText = strippedText
-            let toks = Tokenizer.tokenize(strippedText)
+            let toks: [WordToken]
+            if let placed = words.alignedTokens(in: strippedText) {
+                toks = placed
+            } else {
+                assertionFailure("UtteranceContext: the sentence's words do not line up with the spoken text")
+                Log.speech.error("UtteranceContext: \(words.spans.count) chapter words do not line up with the spoken text; highlighting none")
+                toks = []
+            }
             self.localTokens = toks
             self.isLast = isLast
             self.remap = remap ?? Array(0..<toks.count)
@@ -195,14 +204,16 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
             // (skipping prosody for this sentence) and carry a token remap so the
             // highlight still lands on the written word.
             if let entries = pronunciationEntries, !entries.isEmpty,
-               case let sub = PronunciationLexicon.substituteForSpeech(entries: entries, sentence: sentence.text),
+               case let sub = PronunciationLexicon.substituteForSpeech(
+                    entries: entries, layout: sentence.layout),
                sub.text != sentence.text {
                 // (Never split: the remap is keyed to the whole sentence.)
                 let voice = dialogueVoice.flatMap { v in
                     DialogueSplitter.unsplit(sentence, scan: scanFor(index)).isDialogue ? v : nil }
                 enqueue(ssml: ProsodyEnricher.wrap(sub.text),
                         baseTokenIndex: sentence.firstTokenIndex, isLast: isLast,
-                        boundary: sentence.pauseAfter, remap: sub.remap, voice: voice)
+                        boundary: sentence.pauseAfter, remap: sub.remap, voice: voice,
+                        words: WordLayout(text: sub.text, spans: sub.spokenSpans))
             } else if let dialogueVoice,
                       case let pieces = DialogueSplitter.pieces(for: sentence, scan: scanFor(index)),
                       pieces.count > 1 {
@@ -214,7 +225,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
                             isLast: isLast && piece.endsSentence,
                             boundary: piece.endsSentence ? sentence.pauseAfter : .none,
                             voice: piece.isDialogue ? dialogueVoice : nil,
-                            endsSentence: piece.endsSentence)
+                            endsSentence: piece.endsSentence, words: piece.layout)
                 }
             } else {
                 // Non-blocking: use enriched SSML if it's already cached, else speak
@@ -229,7 +240,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
                 let voice = dialogueVoice.flatMap { v in
                     DialogueSplitter.unsplit(sentence, scan: scanFor(index)).isDialogue ? v : nil }
                 enqueue(ssml: ssml, baseTokenIndex: sentence.firstTokenIndex, isLast: isLast,
-                        boundary: sentence.pauseAfter, voice: voice)
+                        boundary: sentence.pauseAfter, voice: voice, words: sentence.layout)
             }
             produceCursor += 1
         }
@@ -244,7 +255,8 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
 
     private func enqueue(ssml: String, baseTokenIndex: Int, isLast: Bool,
                          boundary: PauseShaper.Boundary, remap: [Int]? = nil,
-                         voice: AVSpeechSynthesisVoice? = nil, endsSentence: Bool = true) {
+                         voice: AVSpeechSynthesisVoice? = nil, endsSentence: Bool = true,
+                         words: WordLayout) {
         // The pause after this sentence is its post-utterance delay (PauseShaper.Boundary).
         let built = SpeechTuning.build(ssml: ssml, gender: currentGender,
                                        rateMultiplier: baseRate, boundary: boundary,
@@ -254,7 +266,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
         let stripped = utterance.speechString
         contexts[ObjectIdentifier(utterance)] = UtteranceContext(
             baseTokenIndex: baseTokenIndex, strippedText: stripped, isLast: isLast, remap: remap,
-            endsSentence: endsSentence, ssmlSource: built.ssmlSource)
+            endsSentence: endsSentence, ssmlSource: built.ssmlSource, words: words)
         synth.speak(utterance)
     }
 
