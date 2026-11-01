@@ -3,6 +3,22 @@ import SwiftData
 import Observation
 import CryptoKit
 
+/// What the user sees after an import attempt that did not simply add a book.
+struct ImportAlert: Identifiable, Equatable {
+    let id = UUID()
+    let title: String
+    let message: String
+
+    /// One alert for a whole batch: failures take the title, duplicates alone get their own.
+    static func make(failures: [String], duplicates: [String]) -> ImportAlert? {
+        var lines = failures
+        lines += duplicates.map { "\u{201C}\($0)\u{201D} is already in your library." }
+        guard !lines.isEmpty else { return nil }
+        return ImportAlert(title: failures.isEmpty ? "Already in Your Library" : "Couldn\u{2019}t Import",
+                           message: lines.joined(separator: "\n"))
+    }
+}
+
 /// Handles bringing EPUBs into the app: from the document picker, and from the
 /// system share sheet ("Copy to Cadence" in Messages / Mail / Files / Safari).
 ///
@@ -11,11 +27,46 @@ import CryptoKit
 @MainActor
 @Observable
 final class BookImporter {
-    /// Set when an import fails so the UI can surface a friendly message.
-    var lastError: String?
+    /// Persists the context. Injectable so a save failure can be exercised.
+    typealias Persist = @MainActor (ModelContext) throws -> Void
+
+    /// Set after an import that failed or hit a duplicate, so the UI can tell the user.
+    var alert: ImportAlert?
     /// Pulses true briefly after a successful import to trigger UI feedback.
     var lastImportedBookID: UUID?
-    var isImporting = false
+    /// Imports currently running; `isImporting` is true until the LAST one finishes.
+    private(set) var activeImports = 0
+    var isImporting: Bool { activeImports > 0 }
+
+    private let booksDirectory: URL
+    private let coversDirectory: URL
+    private let inboxDirectories: [URL]
+    private let persist: Persist
+    /// Hashes being imported right now, so the same file started twice at once adds one book.
+    private var inFlightHashes: Set<String> = []
+
+    /// Where the system drops files handed to the app ("Open in", share sheet).
+    static var defaultInboxDirectories: [URL] {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let bundleID = Bundle.main.bundleIdentifier ?? "Cadence"
+        return [documents.appendingPathComponent("Inbox", isDirectory: true),
+                FileManager.default.temporaryDirectory.appendingPathComponent("\(bundleID)-Inbox", isDirectory: true)]
+    }
+
+    init(booksDirectory: URL = .booksDirectory,
+         coversDirectory: URL = .coversDirectory,
+         inboxDirectories: [URL] = BookImporter.defaultInboxDirectories,
+         persist: @escaping Persist = { try $0.save() }) {
+        self.booksDirectory = booksDirectory
+        self.coversDirectory = coversDirectory
+        self.inboxDirectories = inboxDirectories
+        self.persist = persist
+    }
+
+    private enum Outcome {
+        case imported(UUID)
+        case duplicate(title: String)
+    }
 
     /// Entry point for `onOpenURL`. Files arriving from share-in land in an
     /// Inbox or as security-scoped URLs; we handle both.
@@ -25,24 +76,33 @@ final class BookImporter {
 
     @MainActor
     func importURLs(_ urls: [URL], context: ModelContext) async {
-        isImporting = true
-        defer { isImporting = false }
+        activeImports += 1
+        defer { activeImports -= 1 }
+        var failures: [String] = []
+        var duplicates: [String] = []
         for url in urls {
             do {
-                try await importOne(url, context: context)
+                switch try await importOne(url, context: context) {
+                case .imported(let id): lastImportedBookID = id
+                case .duplicate(let title): duplicates.append(title)
+                }
             } catch {
-                lastError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                let reason = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                Log.library.error("Import of \(url.lastPathComponent, privacy: .public) failed: \(reason, privacy: .public)")
+                failures.append("\u{201C}\(url.lastPathComponent)\u{201D}: \(reason)")
             }
+            removeIfInInbox(url)
         }
+        if let made = ImportAlert.make(failures: failures, duplicates: duplicates) { alert = made }
     }
 
     @MainActor
-    private func importOne(_ url: URL, context: ModelContext) async throws {
+    private func importOne(_ url: URL, context: ModelContext) async throws -> Outcome {
         let needsScope = url.startAccessingSecurityScopedResource()
         defer { if needsScope { url.stopAccessingSecurityScopedResource() } }
 
         // Hash the file first — if this exact EPUB is already in the library,
-        // don't create a duplicate. Surface the existing book instead.
+        // don't create a duplicate. Tell the user instead.
         let source = url
         let hash = try await Task.detached(priority: .userInitiated) {
             try EPUBHash.sha256(of: source)
@@ -50,8 +110,13 @@ final class BookImporter {
         if let existing = try existingBook(withHash: hash, context: context) {
             Log.library.notice("Skipped duplicate import — already in library")
             lastImportedBookID = existing.id
-            return
+            return .duplicate(title: existing.title)
         }
+        guard inFlightHashes.insert(hash).inserted else {
+            Log.library.notice("Skipped duplicate import — same file already importing")
+            return .duplicate(title: url.deletingPathExtension().lastPathComponent)
+        }
+        defer { inFlightHashes.remove(hash) }
 
         // Parse off the main actor — this can be heavy for large books.
         let document = try await Task.detached(priority: .userInitiated) {
@@ -61,20 +126,28 @@ final class BookImporter {
         // Copy the EPUB into app storage under a fresh id.
         let bookID = UUID()
         let storedName = "\(bookID.uuidString).epub"
-        let dest = URL.booksDirectory.appendingPathComponent(storedName)
-        if FileManager.default.fileExists(atPath: dest.path) {
-            try? FileManager.default.removeItem(at: dest)
-        }
+        let dest = booksDirectory.appendingPathComponent(storedName)
+        try FileManager.default.createDirectory(at: booksDirectory, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: url, to: dest)
 
-        // Persist a cover thumbnail if we found one.
+        // Persist a cover thumbnail if we found one. The book only claims a cover that was written.
         var coverName: String?
+        var coverURL: URL?
         if let coverData = document.coverImageData {
             let name = "\(bookID.uuidString).img"
-            try? coverData.write(to: URL.coversDirectory.appendingPathComponent(name))
-            coverName = name
+            let target = coversDirectory.appendingPathComponent(name)
+            do {
+                try FileManager.default.createDirectory(at: coversDirectory, withIntermediateDirectories: true)
+                try coverData.write(to: target, options: .atomic)
+                coverName = name
+                coverURL = target
+            } catch {
+                Log.library.error("Cover write failed for \(storedName, privacy: .public): \(String(describing: error), privacy: .public)")
+            }
         }
 
+        // No ReadingProgress yet: a book that was never opened has none, and the first reading
+        // session then starts from the Library Settings defaults (voice, rate, HD).
         let book = Book(
             id: bookID,
             title: document.title,
@@ -84,13 +157,36 @@ final class BookImporter {
             chapterCount: document.chapters.count,
             contentHash: hash
         )
-        let progress = ReadingProgress(book: book)
-        book.progress = progress
         context.insert(book)
-        context.insert(progress)
-        try context.save()   // autosave: library is durable the instant a book lands
+        do {
+            try persist(context)   // autosave: library is durable the instant a book lands
+        } catch {
+            // Nothing was saved: drop the pending insert and the files copied for it.
+            context.rollback()
+            remove(dest)
+            if let coverURL { remove(coverURL) }
+            throw error
+        }
+        return .imported(bookID)
+    }
 
-        lastImportedBookID = bookID
+    // MARK: Files
+
+    private func remove(_ url: URL) {
+        do { try FileManager.default.removeItem(at: url) } catch {
+            Log.library.error("Could not remove \(url.lastPathComponent, privacy: .public): \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    /// Files the system handed us live in an Inbox we own; once imported (or rejected) they are
+    /// just disk usage. Anything outside an Inbox (the user's own Files) is never touched.
+    private func removeIfInInbox(_ url: URL) {
+        let file = url.resolvingSymlinksInPath().standardizedFileURL.path
+        let inInbox = inboxDirectories.contains { dir in
+            file.hasPrefix(dir.resolvingSymlinksInPath().standardizedFileURL.path + "/")
+        }
+        guard inInbox, FileManager.default.fileExists(atPath: url.path) else { return }
+        remove(url)
     }
 
     /// Find an existing library book with the same content hash, if any.

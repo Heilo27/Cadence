@@ -10,6 +10,7 @@ struct ReaderContainerView: View {
     @Environment(\.modelContext) private var context
     @Environment(LibraryStore.self) private var library
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var session: ReadingSession?
     @State private var settings = ReaderSettings()
@@ -51,6 +52,11 @@ struct ReaderContainerView: View {
         }
         .statusBarHidden(!chromeVisible)
         .preferredColorScheme(settings.theme.isDark ? .dark : .light)
+        // The throttled save can lag up to a second behind the spoken word; the system may kill a
+        // backgrounded app at any moment, so write the position as soon as we stop being active.
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { session?.saveProgress(throttled: false) }
+        }
     }
 
 }
@@ -78,7 +84,8 @@ private struct ReaderContentView: View {
                     chapter: chapter,
                     highlightedTokenIndex: session.highlightedTokenIndex,
                     settings: settings,
-                    onTapWord: { session.seekToWord($0) }
+                    onTapWord: { session.seekToWord($0) },
+                    onVisibleTopWord: { session.noteSilentScroll(toWord: $0) }
                 )
                 .onTapGesture {
                     withAnimation(.easeInOut(duration: 0.2)) { chromeVisible.toggle() }

@@ -11,6 +11,9 @@ struct RootView: View {
     @State private var openedBook: Book?
     @State private var showImporter = false
 
+    /// What the picker offers. Only EPUB: there is no plain-text import path.
+    static let importContentTypes: [UTType] = [.epub]
+
     var body: some View {
         NavigationStack {
             LibraryView(
@@ -24,7 +27,7 @@ struct RootView: View {
         }
         .fileImporter(
             isPresented: $showImporter,
-            allowedContentTypes: [.epub, .plainText],
+            allowedContentTypes: Self.importContentTypes,
             allowsMultipleSelection: true
         ) { result in
             if case .success(let urls) = result {
@@ -32,6 +35,9 @@ struct RootView: View {
                 // which sees the library after the import (a snapshot taken here would not).
                 Task { await importer.importURLs(urls, context: context) }
             }
+        }
+        .alert(item: Binding(get: { importer.alert }, set: { importer.alert = $0 })) { alert in
+            Alert(title: Text(alert.title), message: Text(alert.message), dismissButton: .default(Text("OK")))
         }
         .task {
             // DEBUG-only: load bundled sample books so the simulator has content.

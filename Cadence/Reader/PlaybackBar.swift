@@ -7,7 +7,9 @@ struct PlaybackBar: View {
     @Bindable var session: ReadingSession
     @State private var showSpeed = false
 
-    private let rates: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
+    /// Speeds offered here and for the Library Settings default (one list).
+    static let speedChoices: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
+    private var rates: [Double] { Self.speedChoices }
 
     var body: some View {
         VStack(spacing: 12) {

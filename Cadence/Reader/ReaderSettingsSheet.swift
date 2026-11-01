@@ -6,6 +6,7 @@ struct ReaderSettingsSheet: View {
     @Bindable var settings: ReaderSettings
     let session: ReadingSession
     @Environment(\.dismiss) private var dismiss
+    @State private var confirmDeleteHDVoice = false
 
     var body: some View {
         NavigationStack {
@@ -175,9 +176,16 @@ struct ReaderSettingsSheet: View {
 
             if store.isInstalled || store.isDownloading {
                 Button(role: .destructive) {
-                    session.deleteHDVoice()
+                    confirmDeleteHDVoice = true
                 } label: {
                     Label("Delete downloaded voice", systemImage: "trash")
+                }
+                .confirmationDialog("Delete the HD voice?", isPresented: $confirmDeleteHDVoice,
+                                    titleVisibility: .visible) {
+                    Button("Delete Voice", role: .destructive) { session.deleteHDVoice() }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("This removes the ~400 MB download. Cadence uses the standard voice until you download it again.")
                 }
             }
 

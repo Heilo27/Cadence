@@ -291,7 +291,16 @@ final class ReadingSession {
             }.value
             self.document = doc
             self.book.chapterCount = doc.chapters.count
-            if !doc.chapters.indices.contains(chapterIndex) { chapterIndex = 0 }
+            if !doc.chapters.indices.contains(chapterIndex) {
+                chapterIndex = 0
+                highlightedTokenIndex = 0   // the saved word belonged to a chapter that is gone
+            }
+            // A saved word past the end of its chapter (the book changed, or a bad save) would
+            // make the engine finish the chapter instantly and skip it.
+            if highlightedTokenIndex >= 0 {
+                highlightedTokenIndex = ReadingPosition.clampedWordIndex(
+                    highlightedTokenIndex, wordCount: doc.chapters[chapterIndex].words.count)
+            }
             self.book.lastOpenedAt = .now
             try? context.save()
         } catch {
@@ -452,8 +461,8 @@ final class ReadingSession {
     /// Clamped to the current chapter so a skip past the end doesn't silently
     /// finish the chapter and teleport to the next one.
     func seekToWord(_ tokenIndex: Int) {
-        let maxIndex = max(0, (currentChapter?.words.count ?? 1) - 1)
-        highlightedTokenIndex = min(max(0, tokenIndex), maxIndex)
+        highlightedTokenIndex = ReadingPosition.clampedWordIndex(
+            tokenIndex, wordCount: currentChapter?.words.count ?? 0)
         saveProgress(throttled: false)
         isPaused = false          // seeking invalidates the paused position
         if isPlaying { engine.stop(); play() }
@@ -501,13 +510,17 @@ final class ReadingSession {
         if isPlaying { nowPlaying.refresh() }
     }
 
+    /// The reader scrolled while narration is stopped: remember the top visible word, so closing
+    /// the book keeps the place and Play resumes from it. While playing, the spoken word owns the position.
+    func noteSilentScroll(toWord word: Int) {
+        guard !isPlaying else { return }
+        highlightedTokenIndex = ReadingPosition.clampedWordIndex(word, wordCount: currentChapter?.words.count ?? 0)
+        saveProgress(throttled: false)
+    }
+
     private func computeFraction() -> Double {
-        guard chapterCount > 0 else { return 0 }
-        let perChapter = 1.0 / Double(chapterCount)
-        let within: Double
-        if let chapter = currentChapter, !chapter.words.isEmpty {
-            within = Double(max(0, highlightedTokenIndex)) / Double(chapter.words.count)
-        } else { within = 0 }
-        return min(1.0, perChapter * (Double(chapterIndex) + within))
+        ReadingPosition.fraction(chapterIndex: chapterIndex, chapterCount: chapterCount,
+                                 wordIndex: highlightedTokenIndex,
+                                 wordCount: currentChapter?.words.count ?? 0)
     }
 }
