@@ -435,3 +435,86 @@ struct PocketSpeechEngineTests {
         #expect(idx.last == 119)
     }
 }
+
+// MARK: - TASK-006 re-verification (Worf, adversarial)
+
+extension PocketSpeechEngineTests {
+
+    private static let busy = NSError(domain: NSOSStatusErrorDomain, code: AVAudioSession.ErrorCode.isBusy.rawValue)
+
+    // OC-RV-5a. given: a prepare refused for an interruption, retrying every 30 s. when: stop().
+    // then: the retry loop ends and releases the engine at once (no sleeping Task left holding
+    // it), and nothing more is attempted. Red if the sleep is not cancelled / the loop ignores the stop.
+    @Test func stopEndsTheInterruptionRetryLoopAndReleasesTheEngine() async {
+        let synth = StubSynth(), out = StubOutput()
+        out.prepareError = Self.busy
+        var cfg = fastConfig(); cfg.interruptionRetry = .seconds(30)
+        var engine: PocketSpeechEngine?
+        var recorder: Recorder?
+        do { let made = makeEngine(synth, output: out, config: cfg); engine = made.0; recorder = made.1 }
+        weak var weakEngine = engine
+        engine?.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1, gender: .female)
+        #expect(await waitUntil { out.prepareAttempts == 1 })
+        #expect(engine?.isSpeaking == true)
+
+        engine?.stop()
+        engine = nil
+        #expect(await waitUntil(timeout: 3) { weakEngine == nil }, "a leaked retry Task would keep the engine alive")
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(out.prepareAttempts == 1)
+        #expect(recorder?.failures.isEmpty == true)
+        #expect(recorder?.finished == 0)
+    }
+
+    // OC-RV-5b. given: chapter A stuck in the retry loop. when: the reader moves to chapter B
+    // (speak again) and the system lets go. then: only B plays, A's loop makes no further prepare
+    // attempt, no failure. Red if the old run's loop survives the new speak().
+    @Test func aChapterChangeEndsTheOldRetryLoop() async {
+        let synth = StubSynth(), out = StubOutput()
+        out.prepareError = Self.busy
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.speak(text: "Alpha beta gamma.", tokens: Tokenizer.tokenize("Alpha beta gamma."), from: 0, rate: 1, gender: .female)
+        #expect(await waitUntil { out.prepareAttempts >= 3 })
+
+        out.prepareError = nil
+        let b = "Delta epsilon zeta."
+        engine.speak(text: b, tokens: Tokenizer.tokenize(b), from: 0, rate: 1, gender: .female)
+        #expect(await waitUntil { rec.finished == 1 })
+        let attempts = out.prepareAttempts
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(out.prepareAttempts == attempts, "the abandoned run must not keep calling prepare")
+        #expect(out.preparedRates == [24_000], "exactly one successful prepare: chapter B's")
+        #expect(synth.texts == ["Delta epsilon zeta."])
+        #expect(rec.failures.isEmpty)
+        #expect(rec.finished == 1)
+    }
+
+    // OC-RV-5c. given: interruption refusals followed by a genuine error. then: HD still fails once,
+    // with the HD reason, after exactly those attempts; nothing synthesized. Red if the loop
+    // swallows non-interruption errors (waits forever) or fails on the interruption ones.
+    @Test func aGenuinePrepareErrorStillFallsBackEvenAfterInterruptionRefusals() async {
+        let synth = StubSynth(), out = StubOutput()
+        out.prepareErrorQueue = [Self.busy, Self.busy, NSError(domain: NSOSStatusErrorDomain, code: -10868)]
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1, gender: .female)
+        #expect(await waitUntil { rec.failures.count == 1 })
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(rec.failures.count == 1)
+        #expect(rec.failures.first?.hasPrefix("HD Voice") == true)
+        #expect(out.prepareAttempts == 3)
+        #expect(synth.texts.isEmpty)
+        #expect(engine.isSpeaking == false)
+        #expect(rec.finished == 0)
+    }
+
+    // OC-RV-5d. given: the very first prepare fails with a genuine error. then: one attempt, one failure.
+    @Test func aGenuinePrepareErrorOnTheFirstAttemptFailsImmediately() async {
+        let synth = StubSynth(), out = StubOutput()
+        out.prepareError = HDOutputError.badFormat
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1, gender: .female)
+        #expect(await waitUntil { rec.failures.count == 1 })
+        #expect(out.prepareAttempts == 1)
+        #expect(rec.failures.count == 1)
+    }
+}

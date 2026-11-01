@@ -718,3 +718,61 @@ extension HDReadingSessionTests {
         #expect(audio.remaining(from: 0) == [[9]])
     }
 }
+
+// MARK: - TASK-006 re-verification: the playback bar can cancel the interruption-retry loop
+
+@MainActor
+private final class QBusyOutput: HDAudioOutput {
+    var onError: ((String) -> Void)?
+    var playedFrames: Int { 0 }
+    private(set) var prepareAttempts = 0
+    var refuse = true
+    func prepare(sampleRate: Double) throws {
+        prepareAttempts += 1
+        if refuse {
+            throw NSError(domain: NSOSStatusErrorDomain, code: AVAudioSession.ErrorCode.isBusy.rawValue)
+        }
+    }
+    func enqueue(_ samples: [Float]) {}
+    func setPlaybackRate(_ rate: Double) {}
+    func pause() {}
+    func resume() {}
+    func stop() {}
+    func deactivateAudioSession() {}
+}
+
+extension HDReadingSessionTests {
+
+    // OC-RV-6. given: HD prepare refused by the system (a call is up) and retrying. when: the
+    // lock-screen Pause arrives mid-retry. then: the session returns to idle, no failure is
+    // recorded (no fall back to Apple), and the loop makes no further prepare attempt after the cancel.
+    // Red if cancelPrepare() does not stop the engine's retry loop (attempts keep climbing) or if
+    // the loop surfaces the cancel as a failure.
+    @Test func qaThePlaybackBarCancelsAPrepareStuckBehindAnInterruption() async throws {
+        let synth = QSynth()
+        let output = QBusyOutput()
+        var c = PocketSpeechEngine.Configuration()
+        c.prepareTimeout = 120
+        c.synthTimeout = 10
+        c.alignTimeout = 0.15
+        c.tick = .milliseconds(5)
+        c.backPressurePoll = .milliseconds(10)
+        c.interruptionRetry = .milliseconds(10)
+        let engine = PocketSpeechEngine(synthesizer: synth, aligner: nil, output: output, configuration: c)
+        let env = try Env(installModels: true, enabled: true, hdEngineFactory: { _ in engine })
+        try await env.loadAndPickBigChapter()
+        env.session.play()
+        #expect(await qWait { output.prepareAttempts >= 3 })
+        #expect(env.session.playbackPhase == .preparingVoice, "still preparing, not failed over")
+
+        env.session.remotePause()
+        #expect(env.session.playbackPhase == .idle)
+        #expect(!env.session.isPlaying)
+        let attempts = output.prepareAttempts
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(output.prepareAttempts == attempts, "the loop must be dead after the cancel")
+        #expect(synth.synthCount == 0, "nothing synthesized while the system held the audio")
+        #expect(env.settings.lastFailure == nil)
+        await env.tearDown()
+    }
+}

@@ -339,3 +339,277 @@ struct HDAudioOutputTests {
         #expect(center.removed == 2, "both the configuration-change and the interruption observer")
     }
 }
+
+// MARK: - TASK-006 re-verification (Worf, adversarial)
+
+extension HDAudioOutputTests {
+
+    // OC-RV-1a. given: engine lost while paused (config change), then resume() twice and a late
+    // interruption-end. when: each fires. then: the deferred rebuild ran on the FIRST resume only
+    // (one start, tail scheduled once, not doubled). Red if `needsRebuild` is not cleared on
+    // success (the second resume restarts and the tail changes) or the interruption-end rebuilds again.
+    @Test func aDeferredRebuildRunsOnResumeExactlyOnce() async throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(300)
+        r.output.pause()
+        r.backend.engineDown()
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(150))
+        let starts = r.backend.startCount
+
+        r.output.resume()
+        #expect(r.backend.startCount == starts + 1)
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+
+        r.output.resume()                              // lock-screen Play pressed twice
+        r.postInterruption(began: false)               // a late end-of-interruption
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(r.backend.startCount == starts + 1, "no second restart")
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700), "the tail is not scheduled twice")
+        #expect(r.errors.isEmpty)
+    }
+
+    // OC-RV-1b. given: paused, then an interruption begins, the engine is lost, the interruption
+    // ends. when: ended arrives. then: still no restart (the user's pause holds); resume() restarts
+    // once. Red if interruptionChanged ignores `paused` (it would start audio under a user pause).
+    @Test func theEndOfAnInterruptionNeverRestartsAnEngineTheUserPaused() async throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(300)
+        r.output.pause()
+        r.postInterruption(began: true)
+        r.backend.engineDown()
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(150))
+        let starts = r.backend.startCount
+
+        r.postInterruption(began: false)
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(r.backend.startCount == starts, "paused by the user: the interruption ending must not restart")
+        #expect(r.backend.playWithEngineDown == 0)
+
+        r.output.resume()
+        #expect(r.backend.startCount == starts + 1)
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+    }
+
+    // OC-RV-2a. given: interrupted, engine lost, TWO configuration changes during the deferral.
+    // when: the interruption ends, then the engine is lost again later. then: exactly one restart
+    // for the first loss, carrying on from 300; a later loss rebuilds again from the NEW position.
+    // Red if repeated changes queue several restarts or the later loss is swallowed.
+    @Test func configurationChangesDuringADeferredRebuildCollapseIntoOne() async throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(300)
+        _ = r.output.playedFrames
+        r.postInterruption(began: true)
+        try? await Task.sleep(for: .milliseconds(100))
+        r.backend.engineDown()
+        let starts = r.backend.startCount
+        r.postConfigurationChange()
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(r.backend.startCount == starts)
+
+        r.postInterruption(began: false)
+        #expect(await waitUntil { r.backend.startCount == starts + 1 })
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(r.backend.startCount == starts + 1, "one restart for two changes")
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+
+        r.backend.advance(100)
+        _ = r.output.playedFrames
+        r.backend.engineDown()
+        r.postConfigurationChange()
+        #expect(await waitUntil { r.backend.startCount == starts + 2 })
+        #expect(r.backend.scheduledSamples == Rig.ramp(400, 600), "later loss resumes from the new position")
+        #expect(r.errors.isEmpty)
+    }
+
+    // OC-RV-2b. given: a restart refused by the system, then a fresh configuration change.
+    // then: the change retries and recovers from the kept position, with nothing reported.
+    @Test func aConfigurationChangeAfterARefusedRestartRecovers() async throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(300)
+        _ = r.output.playedFrames
+        r.backend.engineDown()
+        r.backend.startError = interruptionError
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(r.errors.isEmpty)
+        #expect(r.backend.isEngineRunning == false)
+
+        r.backend.startError = nil
+        r.postConfigurationChange()
+        #expect(await waitUntil { r.backend.isEngineRunning })
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+        #expect(r.errors.isEmpty)
+    }
+
+    // OC-RV-3a. given: 2000 frames enqueued as two 1000-frame sentences, listener at p, engine lost.
+    // when: rebuilt. then: exactly frames p..<2000 are scheduled, once. Boundaries 0, 1, 999, 1000
+    // (a sentence edge), 1001, 1999, 2000. Red on any off-by-one in the resume frame or slicing.
+    @Test func rebuildSchedulesExactlyTheUnplayedTailAtEveryBoundary() throws {
+        for p in [0, 1, 999, 1000, 1001, 1999, 2000] {
+            let r = try Rig()
+            r.output.enqueue(Rig.ramp(0, 1000))
+            r.output.enqueue(Rig.ramp(1000, 1000))
+            if p > 0 { r.backend.advance(p) }
+            #expect(r.output.playedFrames == p, "p=\(p)")
+            r.backend.engineDown()
+
+            r.output.rebuildEngine()
+
+            #expect(r.backend.scheduledSamples == Rig.ramp(p, 2000 - p), "p=\(p)")
+            #expect(r.backend.playWithEngineDown == 0, "p=\(p)")
+            #expect(r.output.playedFrames == p, "p=\(p): position survives the rebuild")
+            if p == 1000 { #expect(r.backend.scheduled.map(\.count) == [1000], "no empty or partial leading chunk") }
+            if p < 2000 {
+                r.backend.advance(1)
+                #expect(r.output.playedFrames == p + 1, "p=\(p): new clock counts from the resume frame")
+            } else {
+                let plays = r.backend.playCount
+                r.output.enqueue(Rig.ramp(2000, 100))
+                #expect(r.backend.playCount == plays + 1, "all-played: the next sentence restarts the player")
+                #expect(r.backend.scheduledSamples == Rig.ramp(2000, 100))
+            }
+            #expect(r.errors.isEmpty, "p=\(p)")
+        }
+    }
+
+    // OC-RV-3b. given: a rebuild, then another config change with no progress. then: the tail is
+    // rescheduled from the same frame, never appended twice.
+    @Test func rebuildingTwiceWithoutProgressDoesNotDuplicateTheTail() throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(300)
+        _ = r.output.playedFrames
+        r.backend.engineDown()
+        r.output.rebuildEngine()
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+        r.output.rebuildEngine()
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+        #expect(r.output.playedFrames == 300)
+    }
+
+    // OC-RV-3c. given: nothing was ever enqueued. when: rebuilt (and resumed). then: nothing is
+    // scheduled or played, no error; the first sentence afterwards starts the player.
+    @Test func rebuildingWithNothingEnqueuedSchedulesNothingAndStaysReady() throws {
+        let r = try Rig()
+        r.backend.engineDown()
+        r.output.rebuildEngine()
+        r.output.resume()
+        #expect(r.backend.scheduledFrames == 0)
+        #expect(r.backend.playCount == 0)
+        #expect(r.errors.isEmpty)
+        r.output.enqueue(Rig.ramp(0, 500))
+        #expect(r.backend.playCount == 1)
+        #expect(r.backend.scheduledSamples == Rig.ramp(0, 500))
+    }
+
+    // OC-RV-3d. given: paused with everything played, engine lost. when: resume. then: no replay
+    // of the finished audio and the player is not started on an empty queue.
+    @Test func resumingAfterEverythingPlayedNeverReplaysIt() throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(1000)
+        r.output.pause()
+        r.backend.engineDown()
+        let plays = r.backend.playCount
+        r.output.resume()
+        #expect(r.backend.scheduledFrames == 0)
+        #expect(r.backend.playCount == plays)
+        #expect(r.output.playedFrames == 1000)
+    }
+
+    // MARK: Observer lifetime
+
+    // OC-RV-4a. given: an output that was never prepared (no engine started, no observers).
+    // when: released. then: deinit does not crash, frees the output, removes nothing.
+    @Test func releasingAnOutputThatWasNeverStartedIsSafe() {
+        let center = CountingCenter()
+        var out: AVAudioEngineHDOutput? = AVAudioEngineHDOutput(backend: FakeBackend(), notificationCenter: center)
+        weak var weakOut = out
+        out = nil
+        #expect(weakOut == nil)
+        #expect(center.removed == 0)
+    }
+
+    // OC-RV-4b. given: prepare failed at engine start (observers never installed). when: released.
+    // then: safe, nothing removed.
+    @Test func releasingAnOutputWhosePrepareFailedIsSafe() {
+        let center = CountingCenter()
+        let backend = FakeBackend()
+        backend.startError = genuineError
+        var out: AVAudioEngineHDOutput? = AVAudioEngineHDOutput(backend: backend, notificationCenter: center)
+        #expect((try? out?.prepare(sampleRate: 24_000)) == nil)
+        out = nil
+        #expect(center.removed == 0)
+    }
+
+    // OC-RV-4c. given: prepared, then the session deactivated, then released. then: each observer
+    // removed once (2), not again from deinit. Red if removeObservers forgets to empty the list.
+    @Test func deactivatingThenReleasingRemovesEachObserverOnce() throws {
+        let center = CountingCenter()
+        var r: Rig? = try Rig(center: center)
+        r?.output.deactivateAudioSession()
+        #expect(center.removed == 2)
+        r = nil
+        #expect(center.removed == 2)
+    }
+
+    // OC-RV-4d. given: a configuration change is posted and the output is released before the main
+    // queue delivers it. then: no crash and the dead output restarts nothing.
+    @Test func aNotificationInFlightWhenTheOutputIsReleasedDoesNothing() async throws {
+        let center = NotificationCenter()
+        let backend = FakeBackend()
+        var out: AVAudioEngineHDOutput? = AVAudioEngineHDOutput(backend: backend, notificationCenter: center)
+        try out?.prepare(sampleRate: 24_000)
+        out?.enqueue(Rig.ramp(0, 100))
+        backend.engineDown()
+        let starts = backend.startCount
+        center.post(name: .AVAudioEngineConfigurationChange, object: backend)
+        out = nil
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(backend.startCount == starts)
+    }
+
+    // OC-RV-4e. given: an interruption began and the session was torn down before it ended.
+    // when: a new prepare. then: the stale "interrupted" is gone, so a configuration change
+    // rebuilds at once. Red if installObservers stops resetting `interrupted`.
+    @Test func aNewPrepareForgetsAnInterruptionThatNeverEnded() async throws {
+        let r = try Rig()
+        r.postInterruption(began: true)
+        try? await Task.sleep(for: .milliseconds(100))
+        r.output.deactivateAudioSession()
+        try r.output.prepare(sampleRate: 24_000)
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(200)
+        _ = r.output.playedFrames
+        r.backend.engineDown()
+        let starts = r.backend.startCount
+        r.postConfigurationChange()
+        #expect(await waitUntil { r.backend.startCount == starts + 1 })
+        #expect(r.backend.scheduledSamples == Rig.ramp(200, 800))
+    }
+
+    // OC-RV-4f. given: a malformed interruption notification (no type). then: ignored, so a
+    // configuration change still rebuilds immediately.
+    @Test func aMalformedInterruptionNotificationDoesNotDeferRebuilds() async throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(200)
+        _ = r.output.playedFrames
+        r.center.post(name: AVAudioSession.interruptionNotification, object: nil, userInfo: nil)
+        r.center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                      userInfo: [AVAudioSessionInterruptionTypeKey: UInt(99)])
+        try? await Task.sleep(for: .milliseconds(100))
+        r.backend.engineDown()
+        let starts = r.backend.startCount
+        r.postConfigurationChange()
+        #expect(await waitUntil { r.backend.startCount == starts + 1 })
+        #expect(r.backend.scheduledSamples == Rig.ramp(200, 800))
+    }
+}
