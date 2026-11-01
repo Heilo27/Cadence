@@ -16,7 +16,7 @@ Narration pauses between sentences, not inside them. One rule decides this for t
 - AC1: The highlighted word is the word being spoken, on both voices, around quotes, entities and emphasis.
 - AC2: The highlight and the sentence pause agree on where a sentence ends (NAR-1), so the highlight does not drift across an abbreviation.
 - AC3: With the HD voice, timing comes from the audio; if that is unavailable it is estimated from word length and punctuation.
-- AC4: The highlight never drifts from the text over a whole chapter. Every word the app counts, on either voice, is a word of the chapter's own word list; no sentence, dialogue piece, pronunciation respelling or speech markup is counted by splitting it into words on its own. Short strings split into words differently alone than inside a chapter ("I'm sorry?", "R.A.B.?"), so this is what keeps the highlight on the spoken word after such text.
+- AC4: The highlight never drifts from the text over a whole chapter. Every word the app counts, on either voice, is a word of the chapter's own word list; no sentence, dialogue piece, pronunciation respelling or speech markup is counted by splitting it into words on its own. Short strings split into words differently alone than inside a chapter ("I'm sorry?", "R.A.B.?"), so this is what keeps the highlight on the spoken word after such text. Speech text that cannot be laid over the chapter's words is a defect, never something the app quietly re-splits into words itself.
 - AC5: Resuming from the middle of a chapter (a saved position) starts the highlight on the saved word, with the same word counts as reading from the start.
 
 ## NAR-3 Speed
