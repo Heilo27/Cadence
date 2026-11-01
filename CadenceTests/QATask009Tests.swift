@@ -124,11 +124,10 @@ struct QATask009ChunkingTests {
         #expect(chunks("He lives on St. 4 men left.").count == 1)
     }
 
-    // OC-T9-D2f. Lowercase "no." before a digit is the documented trade-off: "house no. 4" splits.
-    @Test func lowercaseNoBeforeADigitIsTheDocumentedTradeoff() {
-        withKnownIssue("D2 trade-off: 'house no. 4' reads as a sentence end") {
-            #expect(chunks("They live in house no. 4 on the hill.").count == 1)
-        }
+    // OC-T9-D2f. Lowercase "no." before a digit is the accepted trade-off (FRD-narration NAR-1): "house no. 4"
+    // splits, so that the answer "He said no. 4 men left." splits too. Expected behaviour, not a known issue.
+    @Test func lowercaseNoBeforeADigitSplitsByDesign() {
+        #expect(chunks("They live in house no. 4 on the hill.") == ["They live in house no.", "4 on the hill."])
     }
 
     // OC-T9-D2g. Empty / boundary input.

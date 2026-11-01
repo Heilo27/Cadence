@@ -85,6 +85,25 @@ enum SentenceBoundary {
         return !sentenceStarters.contains(leadingWord(of: next).lowercased())
     }
 
+    /// True when the period that ends `word` does NOT end a sentence, given the word that
+    /// follows it. This is the one question every consumer asks (chunker, pause shaper, HD gap
+    /// weighting): an abbreviation period (`isAbbreviationPeriod`), or any period or ellipsis
+    /// before a number ("Oct. 4", "ca. 1850", "She counted them. 4 men were there."), which
+    /// Apple's splitter does not cut either. The one exception is the lowercase answer "no."
+    /// ("He said no. 4 men left."), which ends the sentence.
+    static func periodContinues(word: String, next: String?) -> Bool {
+        let c = core(of: word)
+        if c.hasSuffix("."), !c.hasSuffix(".."), startsWithDigit(next) {
+            return !isAnswerNo(word)
+        }
+        return isAbbreviationPeriod(word: word, next: next)
+    }
+
+    /// Lowercase "no." (the answer), as opposed to the abbreviation "No." / "house no. 4".
+    private static func isAnswerNo(_ word: String) -> Bool {
+        abbreviationBody(of: word) == "no"
+    }
+
     /// True when the first letter of `text` (openers skipped) is lowercase, i.e. the
     /// text before it did not really end.
     static func startsLowercase(_ text: String?) -> Bool {
@@ -125,7 +144,7 @@ enum SentenceBoundary {
                     if startsSentence,
                        isInitial(body) || isDottedAcronym(body) || continueBeforeLowercase.contains(body.lowercased()) {
                         points.append(k)
-                    } else if body == "no", startsWithDigit(next) {
+                    } else if isAnswerNo(word), startsWithDigit(next) {
                         // Lowercase "no." before a digit is the answer, not the abbreviation ("He said no.
                         // 4 men left."); capital "No. 4" is excluded by `isAbbreviationPeriod`. Apple does
                         // not split before a digit.

@@ -207,7 +207,8 @@ struct QATask005EdgeTests {
         #expect(weight(". ", "No", "4") == 0)
         #expect(weight(". ", "no", "4") == 1.5)
         #expect(weight(". ", "Fig", "three") == 1.5)
-        #expect(weight(". ", "ten", "5") == 1.5)
+        // A period before a digit never ends a sentence (the chunker joins it too), except lowercase "no.".
+        #expect(weight(". ", "ten", "5") == 0)
     }
 
     // MARK: AC4 - Jr. / Sr.

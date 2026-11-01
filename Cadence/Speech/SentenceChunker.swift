@@ -128,7 +128,7 @@ enum SentenceChunker {
 
         guard let lastWord else { return false }
         let nextWord = next.split(whereSeparator: { $0.isWhitespace }).first.map(String.init)
-        return SentenceBoundary.isAbbreviationPeriod(word: lastWord, next: nextWord)
+        return SentenceBoundary.periodContinues(word: lastWord, next: nextWord)
     }
 
     /// `.bySentences` fragment, cut again where it kept two real sentences together.
