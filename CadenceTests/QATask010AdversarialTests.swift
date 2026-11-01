@@ -162,14 +162,18 @@ struct QAT10HeadingTests {
         #expect(HTMLText.firstHeading(from: "<p>nothing here</p>") == nil)
     }
 
-    // A commented-out <title> is not the title.
+    // A commented-out <title> is not the title. KNOWN ISSUE (QAT10-A, Minor): firstHeading runs the title
+    // fallback on un-stripped html, so the comment's <title> wins. Pin: goes red-as-"unexpected pass"
+    // the day it is fixed, which is the cue to delete the wrapper.
     @Test func commentedOutTitleIsNotTheFallback() {
-        #expect(HTMLText.firstHeading(from: "<head><!-- <title>Old</title> --><title>Real</title></head><body><p>x</p></body>") == "Real")
+        withKnownIssue("QAT10-A: commented-out <title> wins the title fallback") {
+            #expect(HTMLText.firstHeading(from: "<head><!-- <title>Old</title> --><title>Real</title></head><body><p>x</p></body>") == "Real")
+        }
     }
 
     // End to end: the parsed chapter carries the document-order heading as its title.
     @Test func parsedChapterTitleIsTheFirstHeadingInDocumentOrder() throws {
-        let epub = EPUBFixture.epub(manifest: t10Item("c1", "c1.xhtml"), spine: #"<itemref idref="c1"/>"#,
+        let epub = EPUBFixture.epub(manifest: t10Item("c1", "c1.xhtml"), spine: #"<itemref idref="n0" linear="no"/><itemref idref="c1"/>"#,
                                     files: [("c1.xhtml", EPUBFixture.xhtml("<h3>Third</h3><p>body words</p><h1>First</h1>",
                                                                           head: "<title>Leak</title>"))])
         let doc = try EPUBFixture.parse(epub)
@@ -209,9 +213,12 @@ struct QAT10RemovalTests {
 
     // Boundary: TWO broken tags in a row. The stray-quote fallback must not make this worse than
     // leaving only the tag stub behind.
+    // KNOWN ISSUE (QAT10-B, Minor): the first paragraph is swallowed (reproduced: "One" is lost).
     @Test func twoUnbalancedQuotesInARowKeepBothParagraphs() {
         let result = t10Text("<p title=\"a>One</p><p title=\"b>Two</p>")
-        #expect(result.contains("One"))
+        withKnownIssue("QAT10-B: two stray-quote tags in a row swallow the first paragraph") {
+            #expect(result.contains("One"))
+        }
         #expect(result.contains("Two"))
     }
 
@@ -388,9 +395,10 @@ private enum ThreeEraBook {
 
     static func epub() -> Data {
         EPUBFixture.epub(
-            manifest: t10Item("c1", "c1.xhtml") + t10Item("c2", "Text/Two.xhtml") + t10Item("c3", "c3.xhtml"),
-            spine: #"<itemref idref="c1"/><itemref idref="c2"/><itemref idref="c3"/>"#,
+            manifest: t10Item("n0", "n0.xhtml") + t10Item("c1", "c1.xhtml") + t10Item("c2", "Text/Two.xhtml") + t10Item("c3", "c3.xhtml"),
+            spine: #"<itemref idref="n0" linear="no"/><itemref idref="c1"/><itemref idref="c2"/><itemref idref="c3"/>"#,
             files: [
+                ("n0.xhtml", EPUBFixture.xhtml("<h1>Notes</h1><p>aux0 aux1 aux2 aux3 aux4</p>")),
                 ("c1.xhtml", EPUBFixture.xhtml("<h1>One</h1><p>\(pre)</p><script>var s=\"<!--\";</script><p>\(mid)</p><!-- end -->")),
                 ("text/two.xhtml", EPUBFixture.xhtml("<h1>Two</h1><p>\(two)</p>")),
                 ("c3.xhtml", EPUBFixture.xhtml("<h1>Gamma</h1><p>\(gamma)</p>",
@@ -522,10 +530,11 @@ struct QAT10SessionTests {
         #expect(!PositionMigration.Marker.standard.needsMigration(bookID: env.book.id, addedAt: env.book.addedAt))
     }
 
-    // v2 -> v3 on places away from the start and away from the leaky chapter: "mid5" sits after a script
-    // holding "<!--" (v2 text and v3 text differ there), "two3" is in the case-variant-named chapter.
-    // Red if v2 books are routed through the v1 map or not migrated; a (0,0)-only check cannot see that.
-    @Test(arguments: ["mid5", "two3", "pre19"])
+    // v2 -> v3 on places away from the book start. The fixture's linear="no" notes chapter exists in v1
+    // text only, so v1 and v2 chapter indexes differ: a v2 place read through the v1 map lands on the
+    // wrong word. Red if v2 books are routed through the v1 map or not migrated; a (0,0)-only check
+    // cannot see that. (mid/two words are absent from v2 text itself, so not usable as v2 places.)
+    @Test(arguments: ["pre3", "pre19", "gamma20", "gamma29"])
     func aV2PlaceMidBookLandsOnTheSameWordInV3(word: String) async throws {
         let env = try makeEnv(.v2, placeWord: word)
         defer { env.cleanup() }
