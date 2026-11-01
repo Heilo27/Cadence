@@ -33,10 +33,10 @@ enum HTMLText {
         // break: one "\n". Source indentation around it goes with it, so `<br/>\n   next` stays one
         // line break. (The reader and the sentence chunker both treat a lone "\n" as a soft break
         // and only a blank line as a paragraph break.)
-        s = replace(pattern: "[ \\t]*(?:\\r?\\n[ \\t]*)?<br(?:\\s[^>]*)?/?>(?:[ \\t]*\\r?\\n)?[ \\t]*", in: s, with: "\n")
+        s = replace(pattern: "[ \\t]*(?:\\r?\\n[ \\t]*)?<br(?:\\s\(attributes))?/?>(?:[ \\t]*\\r?\\n)?[ \\t]*", in: s, with: "\n")
 
         // Remove all remaining tags.
-        s = s.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        s = stripTags(s)
 
         // Decode named and numeric character references, once.
         s = HTMLEntities.decode(s)
@@ -47,26 +47,31 @@ enum HTMLText {
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// The chapter's title: the first non-empty `<h1>`, else `<h2>`, else `<h3>` of the BODY, else the
-    /// `<title>`. Head/style/script are cut away first, so none of their text can be mistaken for a
-    /// heading; the text has its tags removed, entities decoded and whitespace folded to single spaces.
+    /// The chapter's title: the first non-empty heading of the BODY in document order, whatever its level
+    /// (`<h1>` to `<h6>`), else the `<title>`. Head/style/script are cut away first, so none of their text
+    /// can be mistaken for a heading; the text has its tags removed, entities decoded and whitespace
+    /// folded to single spaces.
     static func firstHeading(from html: String) -> String? {
         let body = removeNonContent(from: html)
-        for tag in ["h1", "h2", "h3"] {
-            if let text = firstNonEmptyElementText(tag: tag, in: body) { return text }
+        // Group 2 is the text; `\1` makes the close tag the same level as the open one.
+        if let text = firstNonEmptyElementText(pattern: "<(h[1-6])(?:\\s\(attributes))?(?<!/)>(.*?)</\\1\\s*>",
+                                               textGroup: 2, in: body) {
+            return text
         }
-        return firstNonEmptyElementText(tag: "title", in: html)
+        // The title lives in the head, so only comments (and script/style/CDATA) are cut here, never the head.
+        return firstNonEmptyElementText(pattern: openTag("title") + "(.*?)</title\\s*>", textGroup: 1,
+                                        in: removeNonContent(from: html, keepingHead: true))
     }
 
-    private static func firstNonEmptyElementText(tag: String, in html: String) -> String? {
+    private static func firstNonEmptyElementText(pattern: String, textGroup: Int, in html: String) -> String? {
         guard let re = try? NSRegularExpression(
-            pattern: openTag(tag) + "(.*?)</\(tag)\\s*>", options: [.caseInsensitive, .dotMatchesLineSeparators]
+            pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]
         ) else { return nil }
         let ns = html as NSString
         for m in re.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
-            var inner = ns.substring(with: m.range(at: 1))
-            inner = replace(pattern: "<br(?:\\s[^>]*)?/?>", in: inner, with: " ")
-            inner = replace(pattern: "<[^>]+>", in: inner, with: "")
+            var inner = ns.substring(with: m.range(at: textGroup))
+            inner = replace(pattern: "<br(?:\\s\(attributes))?/?>", in: inner, with: " ")
+            inner = stripTags(inner)
             inner = HTMLEntities.decode(inner)
             inner = replace(pattern: "\\s+", in: inner, with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
             if !inner.isEmpty { return inner }
@@ -91,24 +96,24 @@ enum HTMLText {
         let sceneClass = "class=\"(?:[^\"]*\\s)?(?:dinkus|asterism|scene[-_]?break|section[-_]?break|separator|break)(?:\\s[^\"]*)?\""
         // An empty-element `<p class="break"/>` is its own separator (matched first so the paragraph
         // pattern below can never run on from it into the next paragraph).
-        s = replace(pattern: "<p(?=[\\s/>])[^>]*\(sceneClass)[^>]*/>", in: s, with: marker)
+        s = replace(pattern: "<p(?=[\\s/>])\(attributes)\(sceneClass)\(attributes)/>", in: s, with: marker)
         s = replaceMatches(
-            of: "<p(?=[\\s/>])[^>]*\(sceneClass)[^>]*(?<!/)>(.*?)</p\\s*>",
+            of: "<p(?=[\\s/>])\(attributes)\(sceneClass)\(attributes)(?<!/)>(.*?)</p\\s*>",
             in: s
         ) { whole, inner in
-            let text = inner.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            let text = stripTags(inner)
             return text.contains(where: { $0.isLetter || $0.isNumber }) ? marker + whole : marker
         }
 
         // 2. Horizontal rules — a classic scene divider.
         s = s.replacingOccurrences(
-            of: "<hr[^>]*/?>",
+            of: "<hr\(attributes)/?>",
             with: marker,
             options: [.regularExpression, .caseInsensitive])
 
         // 3. A standalone break image by filename or an asterisk-y alt text.
         s = s.replacingOccurrences(
-            of: "<img[^>]*(?:src=\"[^\"]*(?:dinkus|asterism|break|divider|separator)[^\"]*\"|alt=\"[^\"]*\\*[^\"]*\")[^>]*/?>",
+            of: "<img\(attributes)(?:src=\"[^\"]*(?:dinkus|asterism|break|divider|separator)[^\"]*\"|alt=\"[^\"]*\\*[^\"]*\")\(attributes)/?>",
             with: marker,
             options: [.regularExpression, .caseInsensitive])
 
@@ -119,6 +124,15 @@ enum HTMLText {
     /// whole match and its first capture group.
     private static func replaceMatches(of pattern: String, in s: String,
                                        transform: (String, String) -> String) -> String {
+        rewrite(pattern: pattern, in: s) { match, ns in
+            let inner = match.range(at: 1).location == NSNotFound ? "" : ns.substring(with: match.range(at: 1))
+            return transform(ns.substring(with: match.range), inner)
+        }
+    }
+
+    /// Replaces every match (case-insensitive, `.` matching newlines) with whatever `transform` returns.
+    private static func rewrite(pattern: String, in s: String,
+                                transform: (NSTextCheckingResult, NSString) -> String) -> String {
         guard let re = try? NSRegularExpression(
             pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) else { return s }
         let ns = s as NSString
@@ -126,8 +140,7 @@ enum HTMLText {
         var last = 0
         for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
             out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
-            let inner = m.range(at: 1).location == NSNotFound ? "" : ns.substring(with: m.range(at: 1))
-            out += transform(ns.substring(with: m.range), inner)
+            out += transform(m, ns)
             last = m.range.location + m.range.length
         }
         out += ns.substring(from: last)
@@ -135,18 +148,50 @@ enum HTMLText {
     }
 
     /// Cuts out everything that is not reading text: comments and the `<head>`, `<style>` and `<script>`
-    /// elements. These routinely span many lines, so `.` must match a newline.
-    private static func removeNonContent(from html: String) -> String {
-        var s = replace(pattern: "<!--.*?-->", in: html, with: "")
-        for tag in ["head", "style", "script"] {
-            s = replace(pattern: openTag(tag) + ".*?</\(tag)\\s*>", in: s, with: "")
+    /// elements, and unwraps CDATA sections to their (escaped) text. These routinely span many lines, so
+    /// `.` must match a newline.
+    ///
+    /// ONE left-to-right scan with every construct as an alternative, so whichever starts first wins:
+    /// a `<!--` inside a script is script text (the script is cut whole), and a `<script>` inside a
+    /// comment is comment text. Cutting comments in a separate earlier pass paired a script's `<!--`
+    /// with the next real `-->` and deleted the body text between them.
+    ///
+    /// `keepingHead` leaves `<head>` in place (its own style/script/comments are still cut), for the title
+    /// search, which has to read the head but must not read a commented-out `<title>`.
+    private static func removeNonContent(from html: String, keepingHead: Bool = false) -> String {
+        let blocks = (keepingHead ? ["style", "script"] : ["head", "style", "script"]).map { openTag($0) + ".*?</\($0)\\s*>" }
+        let pattern = (["<!--.*?-->"] + blocks + ["<!\\[CDATA\\[(.*?)\\]\\]>"]).map { "(?:\($0))" }.joined(separator: "|")
+        return rewrite(pattern: pattern, in: html) { match, ns in
+            // Only the CDATA alternative has a capture group. Its text is literal, so `&` and `<` are
+            // escaped to survive the tag strip and the single entity-decode pass unchanged.
+            let cdata = match.range(at: 1)
+            guard cdata.location != NSNotFound else { return "" }
+            return ns.substring(with: cdata)
+                .replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
         }
-        return s
     }
+
+    /// A quoted attribute value, quotes included. A `>` inside it does not end the tag (`title="a>b"`),
+    /// but it cannot contain a `<`: XHTML requires `&lt;` there, and it stops a stray quote from pairing
+    /// with the next tag's quote and running past that tag's `>` (which swallowed the text between).
+    private static let quotedValue = #""[^"<]*"|'[^'<]*'"#
+
+    /// An attribute list: quoted values are taken whole, so a `>` inside `title="a>b"` does not end the
+    /// tag. An unbalanced quote does not match (the caller's fallback handles it).
+    private static let attributes = "(?:\(quotedValue)|[^>\"'])*"
 
     /// An opening `<tag ...>` and nothing else: not `<header>` for "head", and not a self-closing
     /// `<script src="x"/>` (which has no end tag, so a lazy match would run on into the page).
-    private static func openTag(_ tag: String) -> String { "<\(tag)(?:\\s[^>]*)?(?<!/)>" }
+    private static func openTag(_ tag: String) -> String { "<\(tag)(?:\\s\(attributes))?(?<!/)>" }
+
+    /// Removes every tag. A `>` inside a quoted attribute does not end it. Whatever is still tag-shaped
+    /// afterwards (a tag with an unbalanced quote) is removed up to its first `>`, as the extractor always
+    /// did, so malformed markup never gets worse than before.
+    private static func stripTags(_ s: String) -> String {
+        let wholeTags = replace(pattern: "<(?:\(quotedValue)|[^>\"'])+>", in: s, with: "")
+        return wholeTags.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+    }
 
     /// Regex replace, case-insensitive, `.` matching newlines. `with` is a literal (no `$n` templates).
     private static func replace(pattern: String, in s: String, with replacement: String) -> String {
