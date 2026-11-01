@@ -19,6 +19,8 @@ struct ZipArchive {
     private let data: Data
     let entries: [Entry]
     private let entryByPath: [String: Entry]
+    /// Lowercased path -> first entry in archive order, for `dataIgnoringCase(for:)`.
+    private let entryByLowercasedPath: [String: Entry]
 
     init?(url: URL) {
         guard let data = try? Data(contentsOf: url) else { return nil }
@@ -59,10 +61,18 @@ struct ZipArchive {
         }
         self.entries = parsed
         self.entryByPath = Dictionary(parsed.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+        self.entryByLowercasedPath = Dictionary(parsed.map { ($0.path.lowercased(), $0) }, uniquingKeysWith: { a, _ in a })
     }
 
     func data(for path: String) -> Data? {
         guard let entry = entryByPath[path] else { return nil }
+        return extract(entry)
+    }
+
+    /// Like `data(for:)` but ignoring letter case; if several entries differ only by case, the first in
+    /// archive order wins. A fallback only: callers try the exact name first.
+    func dataIgnoringCase(for path: String) -> Data? {
+        guard let entry = entryByLowercasedPath[path.lowercased()] else { return nil }
         return extract(entry)
     }
 

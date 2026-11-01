@@ -19,13 +19,16 @@ struct ChapterWords {
 /// Keeps a reader's place when the extracted text of a book changes underneath it.
 ///
 /// A saved position (`ReadingProgress`, `Bookmark`) is `(chapterIndex, wordIndex)` into the text the
-/// extractor produced when it was saved. The TASK-007 extraction fixes change that text (junk CSS no
-/// longer counted, dropped chapters restored, `linear="no"` items skipped), so an old index can land
-/// on the wrong word or the wrong chapter. Chapter text is not stored, so the old text is rebuilt with
-/// `LegacyExtraction` and each saved position is moved onto the same word of the new text.
+/// extractor produced when it was saved. Extraction fixes change that text (junk CSS no longer counted,
+/// dropped chapters restored, `linear="no"` items skipped, comment/CDATA/attribute handling), so an
+/// old index can land on the wrong word or the wrong chapter. Chapter text is not stored, so the old
+/// text is rebuilt with the frozen extractor of the version the position was saved under
+/// (`LegacyExtraction` = v1, `LegacyExtractionV2` = v2) and each saved position is moved onto the same
+/// word of the new text (v3, the live extractor).
 ///
-/// Which books need it: those added before the fixed build first parsed anything. `Marker` records
-/// that moment; each book is migrated at most once, the first time it is opened.
+/// Which books need it: those whose positions are in an older version's coordinates. `Marker` records
+/// when each version first ran and which books are already moved; each book is migrated at most once
+/// per version step, the first time it is opened.
 enum PositionMigration {
     struct Position: Equatable {
         var chapter: Int
@@ -34,41 +37,78 @@ enum PositionMigration {
 
     // MARK: Marker
 
-    /// Remembers (in UserDefaults) when the fixed extraction first ran and which books are already
-    /// migrated. Injectable defaults keep it testable.
+    /// Which frozen extractor produced a book's saved positions.
+    enum ExtractionVersion: Equatable {
+        /// Before TASK-007 (`LegacyExtraction`).
+        case v1
+        /// The TASK-007 build (`LegacyExtractionV2`).
+        case v2
+    }
+
+    /// The frozen chapters of `url` as extraction `version` produced them.
+    static func legacyChapters(url: URL, version: ExtractionVersion) -> [ChapterWords] {
+        switch version {
+        case .v1: return LegacyExtraction.chapters(url: url)
+        case .v2: return LegacyExtractionV2.chapters(url: url)
+        }
+    }
+
+    /// Remembers (in UserDefaults) when each extraction version first ran and which books are already
+    /// migrated to the current one. Injectable defaults keep it testable.
     struct Marker: @unchecked Sendable {
         static let standard = Marker(defaults: .standard)
 
         let defaults: UserDefaults
-        private static let sinceKey = "epub.extraction.v2.since"
-        private static let migratedKey = "epub.extraction.v2.migrated"
+        private static let sinceKeyV2 = "epub.extraction.v2.since"
+        private static let migratedKeyV2 = "epub.extraction.v2.migrated"
+        private static let sinceKeyV3 = "epub.extraction.v3.since"
+        private static let migratedKeyV3 = "epub.extraction.v3.migrated"
 
         init(defaults: UserDefaults) { self.defaults = defaults }
 
-        /// Called by `EPUBParser.parse` before it does anything, so the stamp is older than any book
-        /// the fixed build imports and newer than every book that existed before it.
+        /// Called by `EPUBParser.parse` before it does anything, so each stamp is older than any book
+        /// the build that sets it imports and newer than every book that existed before it. A build
+        /// that sets v3 also sets v2 if it is missing: the first parse of a v3 build can be the first
+        /// parse ever after v1, and a book added before it is then v1, not v2.
         func stampIfNeeded(now: Date = .now) {
-            if defaults.object(forKey: Self.sinceKey) == nil {
-                defaults.set(now.timeIntervalSince1970, forKey: Self.sinceKey)
+            if defaults.object(forKey: Self.sinceKeyV2) == nil {
+                defaults.set(now.timeIntervalSince1970, forKey: Self.sinceKeyV2)
+            }
+            if defaults.object(forKey: Self.sinceKeyV3) == nil {
+                defaults.set(now.timeIntervalSince1970, forKey: Self.sinceKeyV3)
             }
         }
 
-        /// True for a book added before the stamp (or when nothing has been stamped yet, meaning the
-        /// fixed build has not parsed anything, so every stored book is old) and not yet migrated.
+        /// Whose coordinates a book's saved positions are in, or nil when they are already current.
+        /// Current: moved to v3 already, or added since v3 first ran. Otherwise v2 if it was moved to
+        /// v2 or added since v2 first ran (positions saved by the TASK-007 build), else v1. Nothing
+        /// stamped yet means the build has not parsed anything, so every stored book is old.
+        func migrationSource(bookID: UUID, addedAt: Date) -> ExtractionVersion? {
+            if migrated(Self.migratedKeyV3).contains(bookID.uuidString) { return nil }
+            let added = addedAt.timeIntervalSince1970
+            if defaults.object(forKey: Self.sinceKeyV3) != nil, added >= defaults.double(forKey: Self.sinceKeyV3) {
+                return nil
+            }
+            if migrated(Self.migratedKeyV2).contains(bookID.uuidString) { return .v2 }
+            if defaults.object(forKey: Self.sinceKeyV2) != nil, added >= defaults.double(forKey: Self.sinceKeyV2) {
+                return .v2
+            }
+            return .v1
+        }
+
+        /// True for a book whose positions are not in the current coordinates and not yet migrated.
         func needsMigration(bookID: UUID, addedAt: Date) -> Bool {
-            if migrated.contains(bookID.uuidString) { return false }
-            guard defaults.object(forKey: Self.sinceKey) != nil else { return true }
-            return addedAt.timeIntervalSince1970 < defaults.double(forKey: Self.sinceKey)
+            migrationSource(bookID: bookID, addedAt: addedAt) != nil
         }
 
         func markMigrated(bookID: UUID) {
-            var set = migrated
+            var set = migrated(Self.migratedKeyV3)
             set.insert(bookID.uuidString)
-            defaults.set(Array(set).sorted(), forKey: Self.migratedKey)
+            defaults.set(Array(set).sorted(), forKey: Self.migratedKeyV3)
         }
 
-        private var migrated: Set<String> {
-            Set(defaults.stringArray(forKey: Self.migratedKey) ?? [])
+        private func migrated(_ key: String) -> Set<String> {
+            Set(defaults.stringArray(forKey: key) ?? [])
         }
     }
 

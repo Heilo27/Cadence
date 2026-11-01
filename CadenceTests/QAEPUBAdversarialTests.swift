@@ -73,33 +73,23 @@ struct QAHeadAndBlockTests {
     // next real comment end.
     @Test func openCommentMarkerInsideScriptDoesNotSwallowTheBody() {
         let html = "<script>var s = \"<!--\";</script><p>Alpha</p><p>Beta</p><!-- real comment -->"
-        // DEFECT QA-1 (Minor, contrived): comments are cut before scripts, so the "<!--" inside the script
-        // pairs with the next real "-->" and everything between, the body text, is deleted. Turns red
-        // (known issue no longer recorded) the day removeNonContent cuts script/style before comments.
-        withKnownIssue("QA-1 comment marker inside a script swallows the body") {
-            #expect(text(html) == "Alpha\n\nBeta")
-        }
+        // Fixed (QA-1, TASK-010): one left-to-right scan, so the script is cut whole before its "<!--"
+        // can pair with the later real "-->".
+        #expect(text(html) == "Alpha\n\nBeta")
     }
 
     // OC AC1. A '>' inside a quoted attribute is legal HTML; the tag must be removed whole.
     @Test func greaterThanInsideAnAttributeDoesNotLeak() {
-        // DEFECT QA-2 (Minor, rare): "<[^>]+>" ends the tag at the '>' inside the quoted attribute, so
-        // 'b">' leaks into the text. Pre-existing in the legacy extractor, not a regression.
-        withKnownIssue("QA-2 '>' inside a quoted attribute leaks tag remnants") {
-            #expect(text("<p><a title=\"a>b\">link</a> text</p>") == "link text")
-        }
+        // Fixed (QA-2, TASK-010): quoted attribute values are taken whole.
+        #expect(text("<p><a title=\"a>b\">link</a> text</p>") == "link text")
     }
 
     // OC AC1. CDATA in an XHTML body carries its text verbatim and must not leak markup.
     @Test func cdataInBodyKeepsItsTextWithoutMarkup() {
         let out = text("<p>a <![CDATA[x > y]]> b</p>")
         #expect(!out.contains("CDATA"))
-        // DEFECT QA-3 (Minor, contrived): the CDATA section is not understood; the tag regex stops at the
-        // first '>' inside it and the CDATA text is lost ("a y]]> b"). Real XHTML books rarely put
-        // CDATA in the body (it is for script/style, which are cut whole).
-        withKnownIssue("QA-3 CDATA in the body leaks 'y]]>' and loses the text") {
-            #expect(out == "a x > y b")
-        }
+        // Fixed (QA-3, TASK-010): CDATA is unwrapped to its literal text.
+        #expect(out == "a x > y b")
     }
 
     // OC AC1. Title = real first heading, for every heading level the HTML allows.
@@ -110,28 +100,20 @@ struct QAHeadAndBlockTests {
         #expect(!c.plainText.contains("Leaky"))
     }
 
-    // OC AC1. DEFECT QA-4 (Minor, uncommon): only h1-h3 are title candidates, so a chapter whose first
-    // heading is h4-h6 gets the head <title> (usually the BOOK title) as its chapter title in the
-    // contents list. The text itself is still clean.
+    // OC AC1. Fixed (QA-4, TASK-010): h4-h6 are title candidates too; before, the chapter got the head
+    // <title> (usually the BOOK title) in the contents list.
     @Test(arguments: [("h4", "Four"), ("h5", "Five"), ("h6", "Six")])
     func deepHeadingBecomesTheTitle(tag: String, name: String) throws {
         let c = try chapter(html: "<\(tag)>\(name)</\(tag)><p>body words</p>", head: "<title>Leaky Book Title</title>")
         #expect(!c.plainText.contains("Leaky"))
-        withKnownIssue("QA-4 h4-h6 heading is ignored for the title") {
-            #expect(c.title == name)
-        }
+        #expect(c.title == name)
     }
 
     // OC AC1. The FIRST heading wins, not the highest-ranked tag later in the chapter.
     @Test func earlierLowerRankHeadingBeatsLaterH1() throws {
         let c = try chapter(html: "<h2>Part Opener</h2><p>x</p><h1>Chapter Name</h1><p>y</p>")
-        // DEFECT QA-5 (Minor, rare): the code ranks h1 over h2 over h3 anywhere in the chapter instead of
-        // taking the first heading in document order, so a Part opener h2 before the chapter h1 loses.
-        // AC1 says "the real first heading"; DEV-NOTES says "first real heading in the body".
-        withKnownIssue("QA-5 later h1 outranks earlier h2") {
-            #expect(c.title == "Part Opener")
-        }
-        #expect(c.title == "Chapter Name") // pins today's behavior so a silent change is noticed
+        // Fixed (QA-5, TASK-010): the first heading in document order, whatever its level.
+        #expect(c.title == "Part Opener")
     }
 
     // OC AC1. Nested spans inside a heading are joined into one title with the author's spacing.
@@ -294,20 +276,25 @@ struct QAHrefTests {
     // Windows-authored EPUBs carry such mismatches and mainstream readers resolve them.
     @Test func caseMismatchedHrefStillFindsTheChapter() throws {
         let doc = try parse(href: "Chapter1.xhtml", file: "chapter1.xhtml")
-        // DEFECT QA-6 (Minor, real-world but uncommon): zip lookup is case-sensitive, so the chapter is
-        // silently dropped (AC3 "no chapter silently dropped"). Mainstream readers resolve the mismatch.
-        withKnownIssue("QA-6 case-mismatched href drops the chapter") {
-            #expect(doc.chapters.map(\.title) == ["First", "Second"])
-        }
-        #expect(doc.chapters.map(\.title) == ["Second"])
+        // Fixed (QA-6, TASK-010): exact name first, then a case-insensitive fallback.
+        #expect(doc.chapters.map(\.title) == ["First", "Second"])
+    }
+
+    // TASK-010 (implementer-added after the QA-6 mutation check; Worf to attack): when the archive holds
+    // both the exact name and a case-variant, the exact name wins even if the variant comes first.
+    @Test func exactCaseEntryBeatsAnEarlierCaseVariant() throws {
+        let epub = EPUBFixture.epub(
+            manifest: manifestItem("c1", "Chapter1.xhtml"), spine: #"<itemref idref="c1"/>"#,
+            files: [("chapter1.xhtml", EPUBFixture.xhtml("<h1>Variant</h1><p>v</p>")),
+                    ("Chapter1.xhtml", EPUBFixture.xhtml("<h1>Exact</h1><p>e</p>"))])
+        let doc = try EPUBFixture.parse(epub)
+        #expect(doc.chapters.map(\.title) == ["Exact"])
     }
 
     // OC AC3. A '?query' on a manifest href names no different archive entry.
     @Test func queryOnAnHrefIsIgnored() throws {
         let doc = try parse(href: "c1.xhtml?v=2", file: "c1.xhtml")
-        withKnownIssue("QA-7 '?query' is not cut from an href") {
-            #expect(doc.chapters.map(\.title) == ["First", "Second"])
-        }
+        #expect(doc.chapters.map(\.title) == ["First", "Second"])
     }
 
     // OC AC3. Cover href is decoded the same way.

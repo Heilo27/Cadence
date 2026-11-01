@@ -332,12 +332,13 @@ final class ReadingSession {
         // Books saved before the extraction fixes hold positions into the OLD text: rebuild that text
         // once and move the saved places onto the new one (PositionMigration).
         let marker = PositionMigration.Marker.standard
-        let migrating = marker.needsMigration(bookID: book.id, addedAt: book.addedAt)
+        let migrationSource = marker.migrationSource(bookID: book.id, addedAt: book.addedAt)
+        let migrating = migrationSource != nil
         let hasPlace = book.progress != nil || !book.bookmarks.isEmpty
         do {
             let (doc, legacy) = try await Task.detached(priority: .userInitiated) {
                 let doc = try EPUBParser.parse(url: url)
-                let legacy = (migrating && hasPlace) ? LegacyExtraction.chapters(url: url) : []
+                let legacy = (hasPlace ? migrationSource : nil).map { PositionMigration.legacyChapters(url: url, version: $0) } ?? []
                 return (doc, legacy)
             }.value
             self.document = doc
