@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import AVFoundation
 @testable import Cadence
 
 // Engine-level tests: the real PocketSpeechEngine, with the synthesizer, recognizer and
@@ -94,12 +95,17 @@ private final class StubOutput: HDAudioOutput {
     private(set) var preparedRates: [Double] = []
     private(set) var playbackRates: [Double] = []
     var prepareError: Error?
+    /// Errors thrown by the next `prepare` calls, one each, before it starts succeeding.
+    var prepareErrorQueue: [Error] = []
+    private(set) var prepareAttempts = 0
 
     var playedFrames: Int {
         if autoAdvance { played = min(played + step, enqueued) }
         return played
     }
     func prepare(sampleRate: Double) throws {
+        prepareAttempts += 1
+        if !prepareErrorQueue.isEmpty { throw prepareErrorQueue.removeFirst() }
         if let prepareError { throw prepareError }
         preparedRates.append(sampleRate)
     }
@@ -128,6 +134,7 @@ private func fastConfig() -> PocketSpeechEngine.Configuration {
     c.tick = .milliseconds(5)
     c.backPressurePoll = .milliseconds(10)
     c.stallLimit = 0.3
+    c.interruptionRetry = .milliseconds(10)
     return c
 }
 
@@ -305,6 +312,39 @@ struct PocketSpeechEngineTests {
         #expect(await waitUntil { !rec.failures.isEmpty })
         #expect(rec.failures == ["HD Voice: no route"])
         #expect(synth.texts.isEmpty)
+    }
+
+    // An interruption never causes an HD fallback: a prepare the system refuses because
+    // another app holds the audio (a call, Siri) waits for it to end instead of failing.
+    @Test func outputPrepareRefusedByAnInterruptionWaitsAndThenPlays() async {
+        for code in [AVAudioSession.ErrorCode.insufficientPriority, .cannotInterruptOthers, .isBusy] {
+            let synth = StubSynth(), out = StubOutput()
+            out.prepareErrorQueue = Array(repeating: NSError(domain: NSOSStatusErrorDomain, code: code.rawValue), count: 3)
+            let (engine, rec) = makeEngine(synth, output: out)
+            engine.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1, gender: .female)
+            #expect(await waitUntil { rec.finished == 1 })
+            #expect(rec.failures.isEmpty)
+            #expect(out.prepareAttempts == 4)
+            #expect(out.preparedRates == [24_000])
+            #expect(rec.words.map(\.tokenIndex) == [0, 1, 2, 3, 4, 5])
+        }
+    }
+
+    @Test func nothingIsSynthesizedWhileTheInterruptionLasts() async {
+        let synth = StubSynth(), out = StubOutput()
+        out.prepareError = NSError(domain: NSOSStatusErrorDomain, code: AVAudioSession.ErrorCode.isBusy.rawValue)
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1, gender: .female)
+        #expect(await waitUntil { out.prepareAttempts >= 3 })
+        #expect(rec.failures.isEmpty)
+        #expect(synth.texts.isEmpty)
+        #expect(engine.isSpeaking)
+        // The listener gives up (or an interruption ends the run some other way): it stops cleanly.
+        engine.stop()
+        let attempts = out.prepareAttempts
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(out.prepareAttempts <= attempts + 1, "the retry loop ends with the run")
+        #expect(rec.failures.isEmpty)
     }
 
     @Test func outputErrorMidPlaybackFailsExactlyOnce() async {

@@ -8,6 +8,8 @@ import Foundation
 ///    failure, stalled playback) calls `onFailure` exactly once per `speak`, after
 ///    tearing the run down. The caller then continues on another engine. This
 ///    engine never goes silent without saying so.
+///  - An interruption (call, Siri) is not a failure: a prepare the system refuses for that
+///    reason is retried until it succeeds or the run is stopped. HD never falls back for it.
 ///  - Failures are always delivered asynchronously, never inside `speak`.
 ///  - Core ML ignores task cancellation, so every native call is raced against a
 ///    timeout (`withFirstResult`); an abandoned call is simply left to finish.
@@ -31,6 +33,8 @@ final class PocketSpeechEngine: SpeechEngine {
         var backPressurePoll: Duration = .milliseconds(150)
         /// Audio is queued but the played-frame counter has not moved for this long.
         var stallLimit: TimeInterval = 8
+        /// How often a prepare the system refused because of an interruption is retried.
+        var interruptionRetry: Duration = .seconds(1)
     }
 
     // MARK: SpeechEngine
@@ -163,7 +167,8 @@ final class PocketSpeechEngine: SpeechEngine {
     private func produce(run: Int, text: String, tokens: [WordToken],
                          sentences: [Sentence], voice: String) async {
         do {
-            try output.prepare(sampleRate: sampleRate)
+            try await prepareOutput(run: run)
+            guard isCurrent(run) else { return }
             output.setPlaybackRate(rate)
             let synth = synthesizer
             try await withFirstResult(timeout: config.prepareTimeout) { try await synth.prepare() }
@@ -181,6 +186,24 @@ final class PocketSpeechEngine: SpeechEngine {
             return
         } catch {
             fail(run: run, reason: "HD Voice: \(error)")
+        }
+    }
+
+    /// Opens the audio output. While another app holds the audio (a call, Siri) the system
+    /// refuses the session; that is an interruption, not an HD failure, so wait it out and
+    /// try again instead of calling `fail` (which would drop the listener to the Apple voice).
+    /// Any other error still throws. Ends quietly when the run is stopped or replaced.
+    private func prepareOutput(run: Int) async throws {
+        while true {
+            do {
+                try output.prepare(sampleRate: sampleRate)
+                return
+            } catch {
+                guard AVAudioEngineHDOutput.isInterruptionError(error) else { throw error }
+                Log.speech.notice("HD.stream: audio is interrupted, waiting to start: \(error.localizedDescription, privacy: .public)")
+                try await Task.sleep(for: config.interruptionRetry)
+                guard isCurrent(run) else { return }
+            }
         }
     }
 
