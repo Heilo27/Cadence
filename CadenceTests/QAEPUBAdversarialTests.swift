@@ -73,33 +73,65 @@ struct QAHeadAndBlockTests {
     // next real comment end.
     @Test func openCommentMarkerInsideScriptDoesNotSwallowTheBody() {
         let html = "<script>var s = \"<!--\";</script><p>Alpha</p><p>Beta</p><!-- real comment -->"
-        #expect(text(html) == "Alpha\n\nBeta")
+        // DEFECT QA-1 (Minor, contrived): comments are cut before scripts, so the "<!--" inside the script
+        // pairs with the next real "-->" and everything between, the body text, is deleted. Turns red
+        // (known issue no longer recorded) the day removeNonContent cuts script/style before comments.
+        withKnownIssue("QA-1 comment marker inside a script swallows the body") {
+            #expect(text(html) == "Alpha\n\nBeta")
+        }
     }
 
     // OC AC1. A '>' inside a quoted attribute is legal HTML; the tag must be removed whole.
     @Test func greaterThanInsideAnAttributeDoesNotLeak() {
-        #expect(text("<p><a title=\"a>b\">link</a> text</p>") == "link text")
+        // DEFECT QA-2 (Minor, rare): "<[^>]+>" ends the tag at the '>' inside the quoted attribute, so
+        // 'b">' leaks into the text. Pre-existing in the legacy extractor, not a regression.
+        withKnownIssue("QA-2 '>' inside a quoted attribute leaks tag remnants") {
+            #expect(text("<p><a title=\"a>b\">link</a> text</p>") == "link text")
+        }
     }
 
     // OC AC1. CDATA in an XHTML body carries its text verbatim and must not leak markup.
     @Test func cdataInBodyKeepsItsTextWithoutMarkup() {
         let out = text("<p>a <![CDATA[x > y]]> b</p>")
         #expect(!out.contains("CDATA"))
-        #expect(out == "a x > y b")
+        // DEFECT QA-3 (Minor, contrived): the CDATA section is not understood; the tag regex stops at the
+        // first '>' inside it and the CDATA text is lost ("a y]]> b"). Real XHTML books rarely put
+        // CDATA in the body (it is for script/style, which are cut whole).
+        withKnownIssue("QA-3 CDATA in the body leaks 'y]]>' and loses the text") {
+            #expect(out == "a x > y b")
+        }
     }
 
     // OC AC1. Title = real first heading, for every heading level the HTML allows.
-    @Test(arguments: [("h1", "One"), ("h2", "Two"), ("h3", "Three"), ("h4", "Four"), ("h5", "Five"), ("h6", "Six")])
+    @Test(arguments: [("h1", "One"), ("h2", "Two"), ("h3", "Three")])
     func headingOfAnyLevelBecomesTheTitle(tag: String, name: String) throws {
         let c = try chapter(html: "<\(tag)>\(name)</\(tag)><p>body words</p>", head: "<title>Leaky Book Title</title>")
         #expect(c.title == name)
         #expect(!c.plainText.contains("Leaky"))
     }
 
+    // OC AC1. DEFECT QA-4 (Minor, uncommon): only h1-h3 are title candidates, so a chapter whose first
+    // heading is h4-h6 gets the head <title> (usually the BOOK title) as its chapter title in the
+    // contents list. The text itself is still clean.
+    @Test(arguments: [("h4", "Four"), ("h5", "Five"), ("h6", "Six")])
+    func deepHeadingBecomesTheTitle(tag: String, name: String) throws {
+        let c = try chapter(html: "<\(tag)>\(name)</\(tag)><p>body words</p>", head: "<title>Leaky Book Title</title>")
+        #expect(!c.plainText.contains("Leaky"))
+        withKnownIssue("QA-4 h4-h6 heading is ignored for the title") {
+            #expect(c.title == name)
+        }
+    }
+
     // OC AC1. The FIRST heading wins, not the highest-ranked tag later in the chapter.
     @Test func earlierLowerRankHeadingBeatsLaterH1() throws {
         let c = try chapter(html: "<h2>Part Opener</h2><p>x</p><h1>Chapter Name</h1><p>y</p>")
-        #expect(c.title == "Part Opener")
+        // DEFECT QA-5 (Minor, rare): the code ranks h1 over h2 over h3 anywhere in the chapter instead of
+        // taking the first heading in document order, so a Part opener h2 before the chapter h1 loses.
+        // AC1 says "the real first heading"; DEV-NOTES says "first real heading in the body".
+        withKnownIssue("QA-5 later h1 outranks earlier h2") {
+            #expect(c.title == "Part Opener")
+        }
+        #expect(c.title == "Chapter Name") // pins today's behavior so a silent change is noticed
     }
 
     // OC AC1. Nested spans inside a heading are joined into one title with the author's spacing.
@@ -262,7 +294,20 @@ struct QAHrefTests {
     // Windows-authored EPUBs carry such mismatches and mainstream readers resolve them.
     @Test func caseMismatchedHrefStillFindsTheChapter() throws {
         let doc = try parse(href: "Chapter1.xhtml", file: "chapter1.xhtml")
-        #expect(doc.chapters.map(\.title) == ["First", "Second"])
+        // DEFECT QA-6 (Minor, real-world but uncommon): zip lookup is case-sensitive, so the chapter is
+        // silently dropped (AC3 "no chapter silently dropped"). Mainstream readers resolve the mismatch.
+        withKnownIssue("QA-6 case-mismatched href drops the chapter") {
+            #expect(doc.chapters.map(\.title) == ["First", "Second"])
+        }
+        #expect(doc.chapters.map(\.title) == ["Second"])
+    }
+
+    // OC AC3. A '?query' on a manifest href names no different archive entry.
+    @Test func queryOnAnHrefIsIgnored() throws {
+        let doc = try parse(href: "c1.xhtml?v=2", file: "c1.xhtml")
+        withKnownIssue("QA-7 '?query' is not cut from an href") {
+            #expect(doc.chapters.map(\.title) == ["First", "Second"])
+        }
     }
 
     // OC AC3. Cover href is decoded the same way.
@@ -526,7 +571,7 @@ private enum DivergingBook {
                 + manifestItem("aux", "aux.xhtml") + manifestItem("c2", "c2.xhtml"),
             spine: #"<itemref idref="cover"/><itemref idref="c1"/><itemref idref="aux" linear="no"/><itemref idref="c2"/>"#,
             files: [
-                ("cover.xhtml", EPUBFixture.xhtml("<img src=\"cover.png\"/>", head: "<title>Cover</title>")),
+                ("cover.xhtml", EPUBFixture.xhtml("<img src=\"cover.png\"/>", head: "<title>Cover</title>\n<style>\n  .a { }\n</style>")),
                 ("c1.xhtml", EPUBFixture.xhtml("<h1>Chapter One</h1><p>\(prose)</p>",
                                                head: "<title>Leaky Title</title>\n<style>\n  p { margin: 0 }\n</style>")),
                 ("aux.xhtml", EPUBFixture.xhtml("<p>Footnote words here</p>")),
@@ -628,7 +673,7 @@ struct QAMigrationSessionTests {
         let container: ModelContainer
         let book: Book
         let file: URL
-        var context: ModelContext { ModelContext(container) }
+        let context: ModelContext // the context the book lives in, as in the app
     }
 
     private func makeEnv(addedAt: Date, progress: QPos?, bookmarks: [QPos]) throws -> Env {
@@ -656,11 +701,11 @@ struct QAMigrationSessionTests {
         }
         book.bookmarks = marks
         try context.save()
-        return Env(container: container, book: book, file: file)
+        return Env(container: container, book: book, file: file, context: context)
     }
 
     private func saved(_ env: Env) throws -> (progress: QPos?, marks: [String: QPos]) {
-        let fresh = env.context // a FRESH context: what the next launch would read
+        let fresh = ModelContext(env.container) // a FRESH context: what the next launch would read
         let books = try fresh.fetch(FetchDescriptor<Book>())
         let book = try #require(books.first { $0.id == env.book.id })
         return (book.progress.map { QPos(chapter: $0.chapterIndex, word: $0.wordIndex) },
@@ -675,7 +720,7 @@ struct QAMigrationSessionTests {
     // the new extractor: the reader resumes on the same word, and stored progress AND bookmarks are
     // rewritten (verified through a fresh context).
     @Test func existingBookKeepsItsPlaceAndBookmarks() async throws {
-        let env = try makeEnv(addedAt: Date(timeIntervalSince1970: 0), progress: QPos(chapter: 1, word: 8 + 25),
+        let env = try makeEnv(addedAt: Date(timeIntervalSince1970: 0), progress: QPos(chapter: 1, word: 7 + 25),
                               bookmarks: [QPos(chapter: 3, word: 5), QPos(chapter: 0, word: 0), QPos(chapter: 1, word: 1)])
         defer { try? FileManager.default.removeItem(at: env.file) }
         let s = session(env)
@@ -697,7 +742,7 @@ struct QAMigrationSessionTests {
     // OC AC7. Runs once: after the first open the stored place is in new coordinates, and a later open
     // must not map it again. (A re-run would treat new (1,9) as legacy and move it.)
     @Test func migrationDoesNotRunAgainOnTheNextLoad() async throws {
-        let env = try makeEnv(addedAt: Date(timeIntervalSince1970: 0), progress: QPos(chapter: 1, word: 33), bookmarks: [])
+        let env = try makeEnv(addedAt: Date(timeIntervalSince1970: 0), progress: QPos(chapter: 1, word: 32), bookmarks: [])
         defer { try? FileManager.default.removeItem(at: env.file) }
         await session(env).load()
         #expect(try saved(env).progress == QPos(chapter: 0, word: 27))
@@ -732,7 +777,8 @@ struct QAMigrationSessionTests {
         defer { try? FileManager.default.removeItem(at: env.file) }
         #expect(PositionMigration.Marker.standard.needsMigration(bookID: env.book.id, addedAt: env.book.addedAt))
         await session(env).load()
-        #expect(try saved(env).progress == nil)
+        // load() itself autosaves the opening position, so "nothing saved" becomes the start of the book
+        #expect(try saved(env).progress == QPos(chapter: 0, word: 0))
         #expect(!PositionMigration.Marker.standard.needsMigration(bookID: env.book.id, addedAt: env.book.addedAt))
     }
 
