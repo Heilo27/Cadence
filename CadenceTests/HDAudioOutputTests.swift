@@ -1,0 +1,341 @@
+import Testing
+import Foundation
+import AVFoundation
+@testable import Cadence
+
+/// `AVAudioEngineHDOutput` driven through a fake playback backend: the frame arithmetic
+/// and the rebuild policy for a system that takes the audio engine away (route change,
+/// interruption). The real engine is device-only; these cover everything above it.
+
+/// A player node the test can wind forward. Models what the real one does that matters here:
+/// a configuration change drops the engine AND the player's queue and clock; `stopPlayer`
+/// discards the queue and restarts the clock at zero; `play` on a stopped engine is illegal.
+@MainActor
+private final class FakeBackend: HDPlaybackBackend {
+    var isGraphBuilt = false
+    var isEngineRunning = false
+    var configurationChangeSource: AnyObject { self }
+
+    private(set) var scheduled: [[Float]] = []
+    private var started = false
+    private var halted = false
+    private var clock: Int?
+    var startError: Error?
+    var activateError: Error?
+    private(set) var startCount = 0
+    private(set) var activateCount = 0
+    private(set) var playCount = 0
+    private(set) var playWithEngineDown = 0
+
+    var scheduledFrames: Int { scheduled.reduce(0) { $0 + $1.count } }
+    var scheduledSamples: [Float] { scheduled.flatMap { $0 } }
+    var playerFrames: Int? { isEngineRunning && started ? clock : nil }
+
+    /// The listener hears `frames` more frames.
+    func advance(_ frames: Int) {
+        precondition(started && !halted && isEngineRunning, "audio only advances while playing")
+        clock = (clock ?? 0) + frames
+    }
+
+    /// The system stops the engine: the player's queue and clock go with it.
+    func engineDown() {
+        isEngineRunning = false
+        started = false
+        halted = false
+        clock = nil
+        scheduled = []
+    }
+
+    func activateSession() throws { activateCount += 1; if let activateError { throw activateError } }
+    func deactivateSession() throws {}
+    func buildGraph(sampleRate: Double) throws { isGraphBuilt = true }
+    func startEngine() throws {
+        startCount += 1
+        if let startError { throw startError }
+        isEngineRunning = true
+    }
+    func stopEngine() { isEngineRunning = false }
+    func schedule(_ samples: [Float]) { scheduled.append(samples) }
+    func playPlayer() {
+        playCount += 1
+        if !isEngineRunning { playWithEngineDown += 1 }
+        started = true; halted = false
+        if clock == nil { clock = 0 }
+    }
+    func pausePlayer() { halted = true }
+    func stopPlayer() { started = false; halted = false; clock = nil; scheduled = [] }
+    func setRate(_ rate: Float) {}
+}
+
+/// Counts removals so a leaked observer is visible (the centre exposes no observer count).
+private final class CountingCenter: NotificationCenter, @unchecked Sendable {
+    nonisolated(unsafe) var removed = 0
+    override func removeObserver(_ observer: Any) { removed += 1; super.removeObserver(observer) }
+}
+
+@MainActor
+private final class Rig {
+    let backend = FakeBackend()
+    let center: NotificationCenter
+    let output: AVAudioEngineHDOutput
+    var errors: [String] = []
+
+    init(center: NotificationCenter = NotificationCenter()) throws {
+        self.center = center
+        output = AVAudioEngineHDOutput(backend: backend, notificationCenter: center)
+        output.onError = { [unowned self] in errors.append($0) }
+        try output.prepare(sampleRate: 24_000)
+    }
+
+    /// Source frames numbered by position, so a rebuilt queue shows exactly which frames it holds.
+    static func ramp(_ from: Int, _ count: Int) -> [Float] { (from..<from + count).map(Float.init) }
+
+    func postInterruption(began: Bool) {
+        let type: AVAudioSession.InterruptionType = began ? .began : .ended
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: type.rawValue])
+    }
+
+    func postConfigurationChange() {
+        center.post(name: .AVAudioEngineConfigurationChange, object: backend)
+    }
+}
+
+@MainActor private func waitUntil(timeout: TimeInterval = 3, _ cond: () -> Bool) async -> Bool {
+    let end = Date().addingTimeInterval(timeout)
+    while !cond() && Date() < end { try? await Task.sleep(for: .milliseconds(10)) }
+    return cond()
+}
+
+private let interruptionError = NSError(domain: NSOSStatusErrorDomain,
+                                        code: AVAudioSession.ErrorCode.insufficientPriority.rawValue)
+private let genuineError = NSError(domain: NSOSStatusErrorDomain, code: -10868)
+
+@Suite(.serialized) @MainActor
+struct HDAudioOutputTests {
+
+    // MARK: Backlog arithmetic
+
+    @Test func unplayedAudioSlicesAtTheFrameAndDropsWhatHasPlayed() {
+        var u = UnplayedAudio()
+        u.append(Rig.ramp(0, 100))
+        u.append(Rig.ramp(100, 100))
+        u.append(Rig.ramp(200, 100))
+        #expect(u.totalFrames == 300)
+        #expect(u.remaining(from: 0).map(\.count) == [100, 100, 100])
+        #expect(u.remaining(from: 100).map(\.count) == [100, 100], "a segment that ended exactly at the frame is fully played")
+        let mid = u.remaining(from: 150)
+        #expect(mid.map(\.count) == [50, 100])
+        #expect(mid[0].first == 150 && mid[0].last == 199)
+        #expect(u.remaining(from: 300).isEmpty)
+        u.discardPlayed(upTo: 120)
+        #expect(u.remaining(from: 0).map(\.count) == [100, 100], "only fully played segments are forgotten")
+        u.removeAll()
+        #expect(u.totalFrames == 0 && u.remaining(from: 0).isEmpty)
+    }
+
+    // MARK: Position tracking
+
+    @Test func playedFramesFollowTheClockAndNeverExceedWhatWasEnqueued() throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(400)
+        #expect(r.output.playedFrames == 400)
+        r.backend.advance(5000)
+        #expect(r.output.playedFrames == 1000)
+    }
+
+    @Test func anUnderrunReanchorsSoLaterAudioIsNotCountedAsPlayed() throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(1500)                       // 500 frames of silence after the audio ran out
+        #expect(r.output.playedFrames == 1000)
+        r.output.enqueue(Rig.ramp(1000, 500))         // next sentence arrives late
+        r.backend.advance(200)
+        #expect(r.output.playedFrames == 1200)
+    }
+
+    // MARK: Rebuild: nothing repeated, nothing skipped
+
+    @Test func aRebuildContinuesAtTheFrameTheListenerReached() throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.output.enqueue(Rig.ramp(1000, 1000))
+        r.backend.advance(1500)
+        #expect(r.output.playedFrames == 1500)
+        r.backend.engineDown()
+
+        r.output.rebuildEngine()
+
+        #expect(r.backend.scheduledSamples == Rig.ramp(1500, 500), "exactly the unplayed tail: no repeat, no gap")
+        #expect(r.backend.playWithEngineDown == 0)
+        r.backend.advance(200)
+        #expect(r.output.playedFrames == 1700, "the new clock starts at the resume frame")
+        r.backend.advance(5000)
+        #expect(r.output.playedFrames == 2000)
+        #expect(r.errors.isEmpty)
+    }
+
+    @Test func theResumeFrameIsTheLastPositionReadBeforeTheEngineStopped() throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 2000))
+        r.backend.advance(700)
+        #expect(r.output.playedFrames == 700)        // the display loop's last poll
+        r.backend.engineDown()                       // the clock is gone by the time we hear about it
+
+        r.output.rebuildEngine()
+
+        #expect(r.backend.scheduledSamples == Rig.ramp(700, 1300))
+    }
+
+    @Test func pausingCapturesThePositionBeforeAnInterruptionCanTakeTheEngine() throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 2000))
+        r.backend.advance(600)                       // no poll since the audio started
+        r.output.pause()
+        r.backend.engineDown()
+
+        r.output.resume()
+
+        #expect(r.backend.scheduledSamples == Rig.ramp(600, 1400))
+        #expect(r.backend.playWithEngineDown == 0)
+        r.backend.advance(100)
+        #expect(r.output.playedFrames == 700)
+    }
+
+    @Test func aRebuildAfterEverythingPlayedLeavesTheOutputReadyForTheNextSentence() throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(1000)
+        #expect(r.output.playedFrames == 1000)
+        r.backend.engineDown()
+
+        r.output.rebuildEngine()
+        #expect(r.backend.scheduledFrames == 0)
+        #expect(r.output.playedFrames == 1000, "the finished sentence stays finished")
+
+        let playsBefore = r.backend.playCount
+        r.output.enqueue(Rig.ramp(1000, 500))        // the producer's next sentence
+        #expect(r.backend.playCount == playsBefore + 1, "the player must be started again, not assumed running")
+        #expect(r.backend.scheduledSamples == Rig.ramp(1000, 500))
+        r.backend.advance(300)
+        #expect(r.output.playedFrames == 1300)
+        #expect(r.backend.playWithEngineDown == 0)
+    }
+
+    // MARK: Rebuild policy
+
+    @Test func aConfigurationChangeWhilePausedDoesNotRestartTheEngine() async throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(300)
+        r.output.pause()
+        r.backend.engineDown()
+        let starts = r.backend.startCount, activations = r.backend.activateCount
+
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(150))
+
+        #expect(r.backend.startCount == starts && r.backend.activateCount == activations, "paused: nothing may restart")
+        #expect(r.backend.isEngineRunning == false)
+        #expect(r.errors.isEmpty)
+
+        r.output.resume()                            // deferred rebuild runs now
+        #expect(r.backend.startCount == starts + 1)
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+        #expect(r.errors.isEmpty)
+    }
+
+    @Test func aConfigurationChangeDuringAnInterruptionWaitsForItsEnd() async throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(300)
+        _ = r.output.playedFrames                    // the display loop's poll, before the engine goes
+
+        r.postInterruption(began: true)
+        try? await Task.sleep(for: .milliseconds(150))
+        r.backend.engineDown()
+        let starts = r.backend.startCount
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(r.backend.startCount == starts, "interrupted: the engine must stay down")
+        #expect(r.errors.isEmpty)
+
+        r.postInterruption(began: false)
+        #expect(await waitUntil { r.backend.startCount == starts + 1 })
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700), "not paused by the session, so it carries on")
+        #expect(r.errors.isEmpty)
+    }
+
+    @Test func aRestartRefusedBecauseOfAnInterruptionIsNeverReportedAsAFailure() throws {
+        for refusal in [AVAudioSession.ErrorCode.insufficientPriority, .cannotInterruptOthers, .isBusy] {
+            let r = try Rig()
+            r.output.enqueue(Rig.ramp(0, 1000))
+            r.backend.advance(300)
+            _ = r.output.playedFrames                // the display loop's poll, before the engine goes
+            r.backend.engineDown()
+            r.backend.startError = NSError(domain: NSOSStatusErrorDomain, code: refusal.rawValue)
+
+            r.output.rebuildEngine()                 // the change landed before we heard the interruption began
+
+            #expect(r.errors.isEmpty, "\(refusal) is the system saying 'busy', not a dead engine")
+            r.backend.startError = nil
+            r.output.resume()                        // the next resume retries
+            #expect(r.backend.isEngineRunning)
+            #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+            #expect(r.errors.isEmpty)
+        }
+    }
+
+    @Test func aSessionActivationRefusedBecauseOfAnInterruptionIsNeverReportedAsAFailure() throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(300)
+        _ = r.output.playedFrames                    // the display loop's poll, before the engine goes
+        r.backend.engineDown()
+        r.backend.activateError = interruptionError
+
+        r.output.rebuildEngine()
+        #expect(r.errors.isEmpty)
+
+        r.backend.activateError = nil
+        r.output.resume()
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+    }
+
+    @Test func aRestartFailureWithNoInterruptionToBlameIsStillReported() throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.engineDown()
+        r.backend.startError = genuineError
+
+        r.output.rebuildEngine()
+
+        #expect(r.errors.count == 1, "a genuinely dead engine is the one case that falls back to Apple")
+    }
+
+    @Test func aFailedRestartKeepsThePositionForTheRetry() throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(300)
+        _ = r.output.playedFrames                    // the display loop's poll, before the engine goes
+        r.backend.engineDown()
+        r.backend.startError = interruptionError
+        r.output.rebuildEngine()
+        #expect(r.output.playedFrames == 300)
+        r.backend.startError = nil
+        r.output.rebuildEngine()
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+    }
+
+    // MARK: Observer lifetime
+
+    @Test func releasingTheOutputRemovesItsObservers() throws {
+        let center = CountingCenter()
+        var r: Rig? = try Rig(center: center)
+        #expect(r != nil && center.removed == 0)
+        // `Rig` owns the output; dropping the rig drops the output.
+        r = nil
+        #expect(center.removed == 2, "both the configuration-change and the interruption observer")
+    }
+}

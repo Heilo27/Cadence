@@ -187,22 +187,32 @@ struct PocketSpeechEngineTests {
         #expect(synth.texts == ["Four five six."])   // earlier sentence never synthesized
     }
 
-    @Test func emptyChapterFinishesImmediatelyWithoutTouchingTheSynthesizer() {
+    @Test func emptyChapterFinishesAsynchronouslyWithoutTouchingTheSynthesizer() async {
         let synth = StubSynth(), out = StubOutput()
         let (engine, rec) = makeEngine(synth, output: out)
         engine.speak(text: "", tokens: [], from: 0, rate: 1.0, gender: .female)
-        #expect(rec.finished == 1)
+        #expect(rec.finished == 0, "reported inside speak(): the caller would re-enter speak() for a run of empty chapters")
+        #expect(await waitUntil { rec.finished == 1 })
         #expect(rec.failures.isEmpty)
         #expect(synth.texts.isEmpty)
         #expect(engine.isSpeaking == false)
     }
 
-    @Test func startIndexPastEndFinishesWithoutFailure() {
+    @Test func stopRightAfterAnEmptyChapterCancelsItsFinish() async {
+        let synth = StubSynth(), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.speak(text: "", tokens: [], from: 0, rate: 1.0, gender: .female)
+        engine.stop()
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(rec.finished == 0)
+    }
+
+    @Test func startIndexPastEndFinishesWithoutFailure() async {
         let synth = StubSynth(), out = StubOutput()
         let (engine, rec) = makeEngine(synth, output: out)
         let tokens = Tokenizer.tokenize(chapter)
         engine.speak(text: chapter, tokens: tokens, from: tokens.count, rate: 1.0, gender: .female)
-        #expect(rec.finished == 1)
+        #expect(await waitUntil { rec.finished == 1 })
         #expect(rec.failures.isEmpty)
         #expect(synth.texts.isEmpty)
     }

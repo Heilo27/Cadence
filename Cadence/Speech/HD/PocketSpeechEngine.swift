@@ -95,7 +95,18 @@ final class PocketSpeechEngine: SpeechEngine {
                rate: Double, gender: VoiceGender) {
         stop()
         let sentences = SentenceChunker.sentences(text: text, tokens: tokens, from: startTokenIndex)
-        guard !sentences.isEmpty else { onFinishChapter?(); return }
+        guard !sentences.isEmpty else {
+            // Nothing to say. Report it asynchronously, like the Apple engine, so the caller
+            // never sees `onFinishChapter` re-enter `speak` (a run of empty chapters would
+            // otherwise recurse), and a `stop()` right after cancels it.
+            runID += 1
+            let emptyRun = runID
+            Task { @MainActor [weak self] in
+                guard let self, self.runID == emptyRun else { return }
+                self.onFinishChapter?()
+            }
+            return
+        }
 
         runID += 1
         let run = runID
