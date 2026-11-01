@@ -219,3 +219,76 @@ enum SpeechPathProbe {
         return out
     }
 }
+
+// MARK: - Aligning guard-accepted speech text onto the chapter's words
+//
+// `ProsodyGuard` compares letters and digits, ignoring case, so the narration pass may change
+// punctuation or case. `WordLayout.alignedTokens(in:)` must still put every spoken word on the
+// chapter word it belongs to, and refuse (nil) rather than guess when the letters really differ.
+
+@Suite struct AlignedTokensTests {
+    /// A layout whose spans are the given chapter words, found in order in `text` (no tokenizer).
+    private static func layout(_ text: String, words: [String]) -> WordLayout {
+        let u = Array(text.utf16)
+        var from = 0
+        var spans: [Range<Int>] = []
+        for word in words {
+            let w = Array(word.utf16)
+            var i = from
+            while i + w.count <= u.count, Array(u[i..<(i + w.count)]) != w { i += 1 }
+            precondition(i + w.count <= u.count, "fixture word \(word) not in text")
+            spans.append(i..<(i + w.count))
+            from = i + w.count
+        }
+        return WordLayout(text: text, spans: spans)
+    }
+
+    @Test func punctuationAndCaseChangesStillPutEverySpokenWordOnItsChapterWord() {
+        // given a sentence whose speech text lost the comma, quotes and question mark, gained others, and changed case
+        let layout = Self.layout("He said, \u{201C}I\u{2019}m sorry?\u{201D} Yes.",
+                                 words: ["He", "said", "I\u{2019}m", "sorry", "Yes"])
+        let spoken = "He said I'm sorry, yes!"
+        // when aligned, then word n of the speech text is chapter word n, in order
+        let tokens = layout.alignedTokens(in: spoken)
+        #expect(tokens?.map(\.text) == ["He", "said", "I'm", "sorry", "yes"])
+        #expect(tokens?.map(\.id) == [0, 1, 2, 3, 4])
+        for token in tokens ?? [] { #expect(String(spoken[token.range]) == token.text) }
+    }
+
+    @Test func aWordSpellingOutLettersKeepsItsPlaceWhateverPunctuationSurroundsIt() {
+        let layout = Self.layout("R.A.B. left", words: ["R.A.B.", "left"])
+        #expect(layout.alignedTokens(in: "RAB left")?.map(\.text) == ["RAB", "left"])
+        #expect(layout.alignedTokens(in: "R. A. B. LEFT")?.map(\.text) == ["R. A. B", "LEFT"])
+    }
+
+    @Test func exactMatchIsUnchangedByAlignment() {
+        let layout = Self.layout("Hello there.", words: ["Hello", "there"])
+        #expect(layout.alignedTokens(in: "Hello  there.\n")?.map(\.text) == ["Hello", "there"])
+    }
+
+    @Test func lettersThatReallyDifferGiveNoTokensNeverAWrongWord() {
+        let layout = Self.layout("Hello there.", words: ["Hello", "there"])
+        // same number of letters, one different: refused
+        #expect(layout.alignedTokens(in: "Hullo there") == nil)
+        // a word added or dropped: refused
+        #expect(layout.alignedTokens(in: "Hello out there") == nil)
+        #expect(layout.alignedTokens(in: "Hello") == nil)
+        // nothing to speak: refused
+        #expect(layout.alignedTokens(in: "") == nil)
+        // and the guard agrees these are not annotations, so production never reaches the refusal
+        #expect(!ProsodyGuard.isValidAnnotation(original: "Hello there.", enriched: "<speak>Hullo there</speak>"))
+    }
+
+    @Test func aChapterWordWithNoSpokenLettersIsAnEmptyTokenInPlaceNotAShift() {
+        // a symbol-only chapter word the speech text dropped: the words around it keep their places
+        let layout = Self.layout("a ? b", words: ["a", "?", "b"])
+        let tokens = layout.alignedTokens(in: "a b")
+        #expect(tokens?.map(\.text) == ["a", "", "b"])
+        #expect(tokens?.map(\.id) == [0, 1, 2])
+    }
+
+    @Test func spansOutsideTheTextGiveNoTokensAndNoTrap() {
+        let layout = WordLayout(text: "Hi there", spans: [0..<2, 3..<99])
+        #expect(layout.alignedTokens(in: "Hi, there") == nil)
+    }
+}
