@@ -31,7 +31,10 @@ actor ProsodyStore {
     /// single-long-lived-session bug (context overflow made generation fail, and the failure
     /// was cached as "speaks plain"). Cached by sentence text alone, so the same sentence in
     /// a different context reuses its first result.
-    static let promptVersion = 5
+    /// v6 = sentence splits changed (`SentenceBoundary`: initials, closers after abbreviations,
+    /// paragraph-break merge fix, "So did I. He left."). Entries are cached by sentence text, so
+    /// the old splits' cached text (e.g. "Mr." alone) would otherwise linger; the library re-bakes.
+    static let promptVersion = 6
 
     init(bookID: UUID) {
         self.bookID = bookID

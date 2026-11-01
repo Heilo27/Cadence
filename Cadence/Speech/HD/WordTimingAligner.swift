@@ -8,13 +8,26 @@ struct TimedToken: Equatable {
     let pauseAfter: Double
 
     /// Pause weight for the text between one word and the next ("," ";" "." ...).
-    static func pauseWeight(forGap gap: Substring) -> Double {
+    /// `before` / `after` are the two tokens' own text, so a period that belongs to
+    /// an abbreviation or an initial ("Mr. Weasley", "J. K. Rowling", "R.A.B.") adds no
+    /// pause (`SentenceBoundary` decides, the same as the chunker and the shaper).
+    static func pauseWeight(forGap gap: Substring, before: String, after: String) -> Double {
+        // The period glued to the first word: `Mr.` / `Mr."`, then the opener of the next.
+        let glued = gap.prefix(while: { !$0.isWhitespace })
+        let rest = gap.dropFirst(glued.count).drop(while: { $0.isWhitespace })
+        let periodIsInWord = glued.hasPrefix(".") && !glued.hasPrefix("..")
+            && (gap.count == glued.count   // "R" "." "A": no space, mid-word
+                || SentenceBoundary.isAbbreviationPeriod(word: before + glued, next: rest + after))
         var weight = 0.0
+        var seenPeriod = false
         for ch in gap {
             switch ch {
             case ",": weight = max(weight, 0.7)
             case ";", ":", "\u{2014}", "\u{2013}": weight = max(weight, 1.0)
-            case ".", "!", "?", "\u{2026}": weight = max(weight, 1.5)
+            case ".":
+                if !(periodIsInWord && !seenPeriod) { weight = max(weight, 1.5) }
+                seenPeriod = true
+            case "!", "?", "\u{2026}": weight = max(weight, 1.5)
             default: break
             }
         }

@@ -330,7 +330,8 @@ final class PocketSpeechEngine: SpeechEngine {
         slice.enumerated().map { i, token in
             var weight = 0.0
             if i + 1 < slice.count, token.range.upperBound <= slice[i + 1].range.lowerBound {
-                weight = TimedToken.pauseWeight(forGap: text[token.range.upperBound..<slice[i + 1].range.lowerBound])
+                weight = TimedToken.pauseWeight(forGap: text[token.range.upperBound..<slice[i + 1].range.lowerBound],
+                                                before: token.text, after: slice[i + 1].text)
             }
             return TimedToken(text: token.text, pauseAfter: weight)
         }

@@ -64,12 +64,18 @@ enum SpeechTuning {
     /// NOT as utterance `pitchMultiplier`: measured on iOS 26.5 sim, `synthesizer.write` ignores
     /// utterance pitch/rate/volume for SSML-built utterances (identical audio at every value)
     /// but honors `<prosody>` (pitch -10% -> f0 174 -> 165 Hz, centroid -2%). The utterance
-    /// properties stay neutral so nothing is applied twice. Rate stays on `utterance.rate` (the
-    /// reader's speed setting): `<prosody rate>` percent values proved erratic (-1% halved the
-    /// speed). DO NOT add `<prosody volume>`: it renders quieter (-1dB nominal = -2.8 LUFS) but
+    /// properties stay neutral so nothing is applied twice.
+    ///
+    /// Speed is the same story: `utterance.rate` is IGNORED for SSML-built utterances, so the
+    /// reader's speed setting goes in as `<prosody rate="N%">` (`prosodyRate`, built from the
+    /// multiplier by `ratePercent(for:)`). Only the ABSOLUTE percent form is used (100% = normal);
+    /// the signed form ("-1%") is erratic (it halved the speed). `utterance.rate` is set only for
+    /// the plain-text fallback, which does honor it. `<break>` durations scale with the rate.
+    ///
+    /// DO NOT add `<prosody volume>`: it renders quieter (-1dB nominal = -2.8 LUFS) but
     /// with it `speak()` stopped delivering `willSpeakRange` callbacks on the sim
     /// (SpeechDiagnosticsTests.appleEngineEmitsWordCallbacks), which would kill word highlight.
-    /// Device `speak()` honoring of the pitch wrapper is UNMEASURED.
+    /// Device `speak()` honoring of the pitch and rate wrapper is UNMEASURED.
     struct Params: Equatable {
         var pitchMultiplier: Float = 1.0
         var volume: Float = 1.0
@@ -77,22 +83,40 @@ enum SpeechTuning {
         var postUtteranceDelay: TimeInterval = 0
         /// SSML `pitch` value for the wrapper (e.g. "-10%"), nil = none.
         var prosodyPitch: String?
+        /// SSML `rate` value for the wrapper (e.g. "200%"), nil = derive it from the
+        /// reader's speed in `makeUtterance` (none at 1x).
+        var prosodyRate: String?
 
         static func standard(for gender: VoiceGender) -> Params {
             Params(prosodyPitch: "-10%")
         }
     }
 
-    /// `ssml` with its `<speak>` content wrapped in the soft-voice `<prosody>` element.
-    /// No-op when the params carry no prosody, or the string is not a `<speak>` document.
-    /// The wrapper adds no spoken text, so `utterance.speechString` (highlight mapping) is unchanged.
+    /// `ssml` with its `<speak>` content wrapped in the `<prosody>` element (soft-voice pitch
+    /// and the reader's speed). No-op when the params carry neither, or the string is not a
+    /// `<speak>` document. The wrapper adds no spoken text, so `utterance.speechString` is unchanged;
+    /// its start tag does shift the SOURCE offsets that `willSpeakRange` reports for SSML
+    /// utterances (`SSMLOffsetMap` accounts for it).
     static func voiced(ssml: String, params: Params) -> String {
-        guard let pitch = params.prosodyPitch,
+        var attributes: [String] = []
+        if let pitch = params.prosodyPitch { attributes.append("pitch=\"\(pitch)\"") }
+        if let rate = params.prosodyRate { attributes.append("rate=\"\(rate)\"") }
+        guard !attributes.isEmpty,
               let open = ssml.range(of: "<speak[^>]*>", options: .regularExpression),
               let close = ssml.range(of: "</speak>", options: .backwards), open.upperBound <= close.lowerBound
         else { return ssml }
-        return String(ssml[..<open.upperBound]) + "<prosody pitch=\"\(pitch)\">"
+        return String(ssml[..<open.upperBound]) + "<prosody \(attributes.joined(separator: " "))>"
             + String(ssml[open.upperBound..<close.lowerBound]) + "</prosody>" + String(ssml[close.lowerBound...])
+    }
+
+    /// An utterance plus the exact SSML string it was built from. `AVSpeechUtterance` does not
+    /// hand its SSML back, and the `willSpeakRangeOfSpeechString` ranges of an SSML utterance
+    /// index THAT string (tags and entities included), so the engine keeps it to map them.
+    struct BuiltUtterance {
+        let utterance: AVSpeechUtterance
+        /// The SSML given to `AVSpeechUtterance(ssmlRepresentation:)`; nil when the utterance
+        /// fell back to plain text (its ranges index `speechString`).
+        let ssmlSource: String?
     }
 
     /// Build the utterance for one sentence's SSML. Malformed SSML falls back to
@@ -103,22 +127,37 @@ enum SpeechTuning {
                               boundary: PauseShaper.Boundary = .sentence,
                               params: Params? = nil,
                               voice: AVSpeechSynthesisVoice? = nil) -> AVSpeechUtterance {
-        let p = params ?? .standard(for: gender)
+        build(ssml: ssml, gender: gender, rateMultiplier: rateMultiplier, boundary: boundary,
+              params: params, voice: voice).utterance
+    }
+
+    /// `makeUtterance` that also returns the SSML source (see `BuiltUtterance`).
+    static func build(ssml: String, gender: VoiceGender, rateMultiplier: Double,
+                      boundary: PauseShaper.Boundary = .sentence,
+                      params: Params? = nil,
+                      voice: AVSpeechSynthesisVoice? = nil) -> BuiltUtterance {
+        var p = params ?? .standard(for: gender)
+        if p.prosodyRate == nil { p.prosodyRate = ratePercent(for: rateMultiplier) }
         let utterance: AVSpeechUtterance
-        if let u = AVSpeechUtterance(ssmlRepresentation: voiced(ssml: ssml, params: p)) {
+        let source: String?
+        let voiced = voiced(ssml: ssml, params: p)
+        if let u = AVSpeechUtterance(ssmlRepresentation: voiced) {
             utterance = u
+            source = voiced
+            // `utterance.rate` is ignored for SSML (the speed is the prosody rate above).
         } else {
             let plain = ssml.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
             utterance = AVSpeechUtterance(string: plain)
+            utterance.rate = mapRate(rateMultiplier)   // plain text honors the utterance rate
+            source = nil
         }
         // An explicit voice (the dialogue voice) wins; otherwise the usual best-voice pick.
         utterance.voice = voice ?? resolveVoice(for: gender)
-        utterance.rate = mapRate(rateMultiplier)
         utterance.pitchMultiplier = p.pitchMultiplier
         utterance.volume = p.volume
         utterance.preUtteranceDelay = p.preUtteranceDelay
         utterance.postUtteranceDelay = p.postUtteranceDelay + boundary.delay
-        return utterance
+        return BuiltUtterance(utterance: utterance, ssmlSource: source)
     }
 
     /// Look a voice up by its identifier. iOS 26.0/26.1 regression: `AVSpeechSynthesisVoice(language:)`
@@ -238,27 +277,66 @@ enum SpeechTuning {
         return voice(identifier: pick?.identifier)
     }
 
-    /// Map a human speaking-rate multiplier (0.5x...3x) onto AVSpeech's rate scale.
-    ///
-    /// The old `default x multiplier` was wrong: `defaultSpeechRate` (~0.5) times
-    /// anything >= 1 lands at or above `maximumSpeechRate`, so every fast setting
-    /// clamped to the same ceiling and sounded identical. Instead we interpolate
-    /// piecewise through the REAL device range:
-    ///   0.5x...1x -> min...default,   1x...3x -> default...max.
-    static func mapRate(_ multiplier: Double) -> Float {
-        let minR = Double(AVSpeechUtteranceMinimumSpeechRate)
-        let defR = Double(AVSpeechUtteranceDefaultSpeechRate)
-        let maxR = Double(AVSpeechUtteranceMaximumSpeechRate)
-        let m = max(0.5, min(3.0, multiplier))
-        let rate: Double
-        if m <= 1.0 {
-            let t = (m - 0.5) / 0.5
-            rate = minR + (defR - minR) * t
-        } else {
-            let t = (m - 1.0) / 2.0
-            rate = defR + (maxR - defR) * t
+    // MARK: Speed calibration (the ONE table)
+
+    /// One point of the speed calibration: what to ask the synthesizer for so the voice
+    /// actually speaks at `multiplier` times its normal speed.
+    struct RatePoint {
+        let multiplier: Double
+        /// SSML `<prosody rate>` percent (absolute; 100 = normal).
+        let percent: Double
+        /// `AVSpeechUtterance.rate` for plain-text utterances.
+        let plainRate: Double
+    }
+
+    /// Measured on the iOS 26.5 simulator with `synthesizer.write` (audio duration, normal = 1.0):
+    ///  - SSML percent -> speed: 1:0.50 50:0.77 100:1.00 125:1.24 150:1.50 175:1.72 200:1.96
+    ///    250:2.49 280-300:2.80 310-330:3.12 340-350:3.52 400+:4.04. The synthesizer QUANTIZES
+    ///    (steps, not a smooth curve), so 0.75x cannot be hit exactly (50% gives 0.77x) and
+    ///    3.0x is approximate (310% gives 3.12x; 300% only 2.80x).
+    ///  - plain rate -> speed: 0.0:0.50 0.3:0.77 0.5:1.00 0.55:1.29 0.585:1.50 0.67:1.96
+    ///    0.75:2.49 0.83:2.80 0.9:3.52 1.0:4.04.
+    /// The 1.75x plain rate is interpolated, not measured. The device is UNMEASURED: a real
+    /// device may quantize differently.
+    static let rateTable: [RatePoint] = [
+        RatePoint(multiplier: 0.5,  percent: 1,   plainRate: 0.0),
+        RatePoint(multiplier: 0.75, percent: 50,  plainRate: 0.30),
+        RatePoint(multiplier: 1.0,  percent: 100, plainRate: 0.5),
+        RatePoint(multiplier: 1.25, percent: 125, plainRate: 0.55),
+        RatePoint(multiplier: 1.5,  percent: 150, plainRate: 0.585),
+        RatePoint(multiplier: 1.75, percent: 175, plainRate: 0.64),
+        RatePoint(multiplier: 2.0,  percent: 200, plainRate: 0.67),
+        RatePoint(multiplier: 2.5,  percent: 250, plainRate: 0.75),
+        RatePoint(multiplier: 3.0,  percent: 310, plainRate: 0.83),
+    ]
+
+    /// The reader's speed range (the UI offers 0.5x...3x).
+    static let speedRange: ClosedRange<Double> = 0.5...3.0
+
+    private static func interpolate(_ multiplier: Double, _ value: (RatePoint) -> Double) -> Double {
+        let m = min(max(multiplier, speedRange.lowerBound), speedRange.upperBound)
+        let t = rateTable
+        for i in 1..<t.count where m <= t[i].multiplier {
+            let lo = t[i - 1], hi = t[i]
+            let f = (m - lo.multiplier) / (hi.multiplier - lo.multiplier)
+            return value(lo) + (value(hi) - value(lo)) * f
         }
-        return Float(rate)
+        return value(t[t.count - 1])
+    }
+
+    /// SSML `<prosody rate>` value for a speed multiplier, e.g. 2.0 -> "200%". nil at normal
+    /// speed (1x), where no attribute is needed.
+    static func ratePercent(for multiplier: Double) -> String? {
+        guard abs(multiplier - 1.0) > 0.001 else { return nil }
+        return "\(Int(interpolate(multiplier) { $0.percent }.rounded()))%"
+    }
+
+    /// Map a human speaking-rate multiplier (0.5x...3x) onto AVSpeech's plain `rate` scale
+    /// (used for plain-text utterances; SSML utterances use `ratePercent`). Interpolates the
+    /// calibration table: strictly increasing and always inside the valid range.
+    static func mapRate(_ multiplier: Double) -> Float {
+        let r = interpolate(multiplier) { $0.plainRate }
+        return Float(min(max(r, Double(AVSpeechUtteranceMinimumSpeechRate)), Double(AVSpeechUtteranceMaximumSpeechRate)))
     }
 }
 

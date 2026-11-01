@@ -31,9 +31,14 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
         /// False for every piece of a split sentence except the last, so the "sentences
         /// finished" count (which drives the look-ahead buffer) still counts SENTENCES.
         let endsSentence: Bool
+        /// Reads `willSpeakRange` offsets of an SSML utterance, which index the SSML SOURCE
+        /// (tags and entities included), not `strippedText`. nil for plain-text utterances,
+        /// whose ranges do index `strippedText`.
+        let ssmlMap: SSMLOffsetMap?
         init(baseTokenIndex: Int, strippedText: String, isLast: Bool, remap: [Int]? = nil,
-             endsSentence: Bool = true) {
+             endsSentence: Bool = true, ssmlSource: String? = nil) {
             self.endsSentence = endsSentence
+            self.ssmlMap = ssmlSource.map(SSMLOffsetMap.init(source:))
             self.baseTokenIndex = baseTokenIndex
             self.strippedText = strippedText
             let toks = Tokenizer.tokenize(strippedText)
@@ -209,14 +214,15 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
                          boundary: PauseShaper.Boundary, remap: [Int]? = nil,
                          voice: AVSpeechSynthesisVoice? = nil, endsSentence: Bool = true) {
         // The pause after this sentence is its post-utterance delay (PauseShaper.Boundary).
-        let utterance = SpeechTuning.makeUtterance(ssml: ssml, gender: currentGender,
-                                                   rateMultiplier: baseRate, boundary: boundary,
-                                                   voice: voice)
+        let built = SpeechTuning.build(ssml: ssml, gender: currentGender,
+                                       rateMultiplier: baseRate, boundary: boundary,
+                                       voice: voice)
+        let utterance = built.utterance
 
         let stripped = utterance.speechString
         contexts[ObjectIdentifier(utterance)] = UtteranceContext(
             baseTokenIndex: baseTokenIndex, strippedText: stripped, isLast: isLast, remap: remap,
-            endsSentence: endsSentence)
+            endsSentence: endsSentence, ssmlSource: built.ssmlSource)
         synth.speak(utterance)
     }
 
@@ -340,16 +346,26 @@ extension AppleSpeechEngine: AVSpeechSynthesizerDelegate {
         }
     }
 
-    /// Map an utterance-local spoken range to a global chapter token index using
-    /// the sentence's base offset. Ranges from an SSML utterance are reported
-    /// against the stripped text, which is exactly what `ctx.strippedText`/
-    /// `ctx.localTokens` are tokenized from.
+    /// Map a `willSpeakRange` character range to a global chapter token index using the
+    /// sentence's base offset.
+    ///
+    /// For an SSML utterance the range indexes the SSML SOURCE (the string handed to
+    /// `AVSpeechUtterance(ssmlRepresentation:)`, tags and entities included), NOT
+    /// `speechString`, so it goes through `ctx.ssmlMap`. For a plain-text utterance it indexes
+    /// `ctx.strippedText` directly.
     static func globalToken(forNSRange range: NSRange, in ctx: UtteranceContext) -> Int? {
-        guard let swiftRange = Range(range, in: ctx.strippedText) else { return nil }
-        let start = swiftRange.lowerBound
-        guard let localIdx = ctx.localTokens.firstIndex(where: {
-            $0.range.contains(start) || $0.range.lowerBound == start
-        }) else { return nil }
+        let localIdx: Int
+        if let map = ctx.ssmlMap {
+            guard let idx = map.tokenIndex(forSourceRange: range) else { return nil }
+            localIdx = idx
+        } else {
+            guard let swiftRange = Range(range, in: ctx.strippedText) else { return nil }
+            let start = swiftRange.lowerBound
+            guard let idx = ctx.localTokens.firstIndex(where: {
+                $0.range.contains(start) || $0.range.lowerBound == start
+            }) else { return nil }
+            localIdx = idx
+        }
         // Translate the spoken-token index through the remap so a respelled word
         // (several spoken tokens) highlights the one written word it stands for.
         let sourceOffset = (localIdx < ctx.remap.count) ? ctx.remap[localIdx] : localIdx

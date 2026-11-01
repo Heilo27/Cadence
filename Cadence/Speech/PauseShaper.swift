@@ -118,14 +118,8 @@ enum PauseShaper {
 
     private static func breakTag(_ ms: Int) -> Piece { Piece(kind: .tag, text: "<break time=\"\(ms)ms\"/>") }
 
-    private static let closers = CharacterSet(charactersIn: "\"'\u{201D}\u{2019})]")
-
     /// The word with trailing quotes/brackets removed ("said;\"" -> "said;").
-    private static func core(_ w: String) -> String {
-        var s = Substring(w)
-        while let l = s.unicodeScalars.last, closers.contains(l) { s = s.dropLast() }
-        return String(s)
-    }
+    private static func core(_ w: String) -> String { SentenceBoundary.core(of: w) }
 
     private static func isEntity(_ w: String) -> Bool {
         w.range(of: "^&[A-Za-z#0-9]+;$", options: .regularExpression) != nil
@@ -153,9 +147,12 @@ enum PauseShaper {
     // MARK: Breaths in long run-ons
 
     /// True when speaking this word is followed by an audible pause already.
-    private static func endsPause(_ w: String) -> Bool {
+    /// `next` is the word after it: a period that belongs to an abbreviation
+    /// ("Mr.", "J.", "p.m.") is not a pause (`SentenceBoundary` decides).
+    private static func endsPause(_ w: String, next: String?) -> Bool {
         let c = core(w)
         guard let last = c.last else { return false }
+        if last == ".", SentenceBoundary.isAbbreviationPeriod(word: w, next: next) { return false }
         if ",;:.!?\u{2026}\u{2014}\u{2013}".contains(last) { return true }
         return w.contains("\u{2014}")   // "gate—and" pauses mid-token
     }
@@ -170,7 +167,8 @@ enum PauseShaper {
             guard p.kind == .word else { continue }
             if isEntity(p.text) && cur.isEmpty { /* lone entity counts as a word */ }
             cur.append(i)
-            if endsPause(p.text) { runs.append(cur); cur = [] }
+            let next = pieces[(i + 1)...].first(where: { $0.kind == .word })?.text
+            if endsPause(p.text, next: next) { runs.append(cur); cur = [] }
         }
         if !cur.isEmpty { runs.append(cur) }
 
