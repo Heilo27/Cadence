@@ -58,7 +58,9 @@ enum HTMLText {
                                                textGroup: 2, in: body) {
             return text
         }
-        return firstNonEmptyElementText(pattern: openTag("title") + "(.*?)</title\\s*>", textGroup: 1, in: html)
+        // The title lives in the head, so only comments (and script/style/CDATA) are cut here, never the head.
+        return firstNonEmptyElementText(pattern: openTag("title") + "(.*?)</title\\s*>", textGroup: 1,
+                                        in: removeNonContent(from: html, keepingHead: true))
     }
 
     private static func firstNonEmptyElementText(pattern: String, textGroup: Int, in html: String) -> String? {
@@ -153,8 +155,11 @@ enum HTMLText {
     /// a `<!--` inside a script is script text (the script is cut whole), and a `<script>` inside a
     /// comment is comment text. Cutting comments in a separate earlier pass paired a script's `<!--`
     /// with the next real `-->` and deleted the body text between them.
-    private static func removeNonContent(from html: String) -> String {
-        let blocks = ["head", "style", "script"].map { openTag($0) + ".*?</\($0)\\s*>" }
+    ///
+    /// `keepingHead` leaves `<head>` in place (its own style/script/comments are still cut), for the title
+    /// search, which has to read the head but must not read a commented-out `<title>`.
+    private static func removeNonContent(from html: String, keepingHead: Bool = false) -> String {
+        let blocks = (keepingHead ? ["style", "script"] : ["head", "style", "script"]).map { openTag($0) + ".*?</\($0)\\s*>" }
         let pattern = (["<!--.*?-->"] + blocks + ["<!\\[CDATA\\[(.*?)\\]\\]>"]).map { "(?:\($0))" }.joined(separator: "|")
         return rewrite(pattern: pattern, in: html) { match, ns in
             // Only the CDATA alternative has a capture group. Its text is literal, so `&` and `<` are
@@ -167,9 +172,14 @@ enum HTMLText {
         }
     }
 
+    /// A quoted attribute value, quotes included. A `>` inside it does not end the tag (`title="a>b"`),
+    /// but it cannot contain a `<`: XHTML requires `&lt;` there, and it stops a stray quote from pairing
+    /// with the next tag's quote and running past that tag's `>` (which swallowed the text between).
+    private static let quotedValue = #""[^"<]*"|'[^'<]*'"#
+
     /// An attribute list: quoted values are taken whole, so a `>` inside `title="a>b"` does not end the
     /// tag. An unbalanced quote does not match (the caller's fallback handles it).
-    private static let attributes = #"(?:"[^"]*"|'[^']*'|[^>"'])*"#
+    private static let attributes = "(?:\(quotedValue)|[^>\"'])*"
 
     /// An opening `<tag ...>` and nothing else: not `<header>` for "head", and not a self-closing
     /// `<script src="x"/>` (which has no end tag, so a lazy match would run on into the page).
@@ -179,7 +189,7 @@ enum HTMLText {
     /// afterwards (a tag with an unbalanced quote) is removed up to its first `>`, as the extractor always
     /// did, so malformed markup never gets worse than before.
     private static func stripTags(_ s: String) -> String {
-        let wholeTags = replace(pattern: "<(?:\"[^\"]*\"|'[^']*'|[^>\"'])+>", in: s, with: "")
+        let wholeTags = replace(pattern: "<(?:\(quotedValue)|[^>\"'])+>", in: s, with: "")
         return wholeTags.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
     }
 

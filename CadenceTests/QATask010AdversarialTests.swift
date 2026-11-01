@@ -162,13 +162,10 @@ struct QAT10HeadingTests {
         #expect(HTMLText.firstHeading(from: "<p>nothing here</p>") == nil)
     }
 
-    // A commented-out <title> is not the title. KNOWN ISSUE (QAT10-A, Minor): firstHeading runs the title
-    // fallback on un-stripped html, so the comment's <title> wins. Pin: goes red-as-"unexpected pass"
-    // the day it is fixed, which is the cue to delete the wrapper.
+    // A commented-out <title> is not the title (QAT10-A, fixed in the v3 extractor).
     @Test func commentedOutTitleIsNotTheFallback() {
-        withKnownIssue("QAT10-A: commented-out <title> wins the title fallback") {
-            #expect(HTMLText.firstHeading(from: "<head><!-- <title>Old</title> --><title>Real</title></head><body><p>x</p></body>") == "Real")
-        }
+        #expect(HTMLText.firstHeading(from: "<head><!-- <title>Old</title> --><title>Real</title></head><body><p>x</p></body>") == "Real")
+        #expect(HTMLText.firstHeading(from: "<head><!-- <title>Old</title> --></head><body><p>x</p></body>") == nil)
     }
 
     // End to end: the parsed chapter carries the document-order heading as its title.
@@ -211,15 +208,12 @@ struct QAT10RemovalTests {
         #expect(t10Text("<p title=\"oops>First</p><p>Second</p>") == "First\n\nSecond")
     }
 
-    // Boundary: TWO broken tags in a row. The stray-quote fallback must not make this worse than
-    // leaving only the tag stub behind.
-    // KNOWN ISSUE (QAT10-B, Minor): the first paragraph is swallowed (reproduced: "One" is lost).
+    // Boundary: TWO broken tags in a row (QAT10-B, fixed in the v3 extractor): a stray quote must not pair
+    // with the next tag's quote and run past that tag's '>', so both paragraphs survive.
     @Test func twoUnbalancedQuotesInARowKeepBothParagraphs() {
-        let result = t10Text("<p title=\"a>One</p><p title=\"b>Two</p>")
-        withKnownIssue("QAT10-B: two stray-quote tags in a row swallow the first paragraph") {
-            #expect(result.contains("One"))
-        }
-        #expect(result.contains("Two"))
+        #expect(t10Text("<p title=\"a>One</p><p title=\"b>Two</p>") == "One\n\nTwo")
+        // QA-2 still holds next to it: a properly quoted '>' stays inside its tag.
+        #expect(t10Text("<p title=\"a>One</p><p title=\"b>Two <a title=\"x>y\">link</a></p>") == "One\n\nTwo link")
     }
 
     // Red if the "<!--" inside a script pairs with a later real "-->" and eats the body between.

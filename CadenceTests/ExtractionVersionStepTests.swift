@@ -120,6 +120,50 @@ struct ExtractionVersionStepEndToEndTests {
         #expect(PositionMigration.legacyChapters(url: url, version: .v1).map(\.words) == LegacyExtraction.chapters(url: url).map(\.words))
     }
 
+    /// A place in the MIDDLE of a v2 book, not just (0,0). v2 dropped chapter "Two" (case-mismatched href),
+    /// so the v2 chapter indexes are one lower than v3's from there on, and v2 leaked the tail of a
+    /// quoted `>` attribute into chapter 1's text, so its word indexes are one higher. Every v2 word of
+    /// every v2 chapter must land on the same word in v3.
+    @Test func aMidBookV2PlaceLandsOnTheSameWordInV3() throws {
+        func prose(_ tag: String) -> String { (0..<30).map { "\(tag)\($0)" }.joined(separator: " ") }
+        let epub = EPUBFixture.epub(
+            manifest: """
+            <item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>\
+            <item id="c2" href="Text/Two.xhtml" media-type="application/xhtml+xml"/>\
+            <item id="c3" href="c3.xhtml" media-type="application/xhtml+xml"/>
+            """,
+            spine: #"<itemref idref="c1"/><itemref idref="c2"/><itemref idref="c3"/>"#,
+            files: [
+                ("c1.xhtml", EPUBFixture.xhtml("<p>alpha <a title=\"a>b\"> link</a> \(prose("one"))</p>")),
+                ("text/two.xhtml", EPUBFixture.xhtml("<p>\(prose("two"))</p>")),
+                ("c3.xhtml", EPUBFixture.xhtml("<p>\(prose("three"))</p>"))
+            ])
+        let url = try write(epub)
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let v2 = LegacyExtractionV2.chapters(url: url)
+        let v3 = try EPUBParser.parse(url: url).chapters.map(ChapterWords.init)
+        #expect(v2.count == 2)
+        #expect(v3.count == 3)
+        #expect(v2[0].words.count == v3[0].words.count + 1)   // the leaked attribute tail
+
+        let mapper = PositionMigration.Mapper(legacy: v2, new: v3)
+        // Third-book chapter, word 17: v2 index (1, 17) must become v3 index (2, 17).
+        let mid = mapper.map(Pos(chapter: 1, word: 17))
+        #expect(mid == Pos(chapter: 2, word: 17))
+        #expect(v3[mid.chapter].words[mid.word] == "three17")
+        // Every word of every v2 chapter, including the shifted ones in chapter 1.
+        for (c, chapter) in v2.enumerated() {
+            for w in chapter.words.indices where PositionMigration.normalize(chapter.words[w]).hasPrefix("one")
+                || PositionMigration.normalize(chapter.words[w]).hasPrefix("three") {
+                let moved = mapper.map(Pos(chapter: c, word: w))
+                #expect(v3.indices.contains(moved.chapter) && v3[moved.chapter].words.indices.contains(moved.word))
+                guard v3.indices.contains(moved.chapter), v3[moved.chapter].words.indices.contains(moved.word) else { continue }
+                #expect(PositionMigration.normalize(v3[moved.chapter].words[moved.word]) == PositionMigration.normalize(chapter.words[w]),
+                        "v2 (\(c), \(w)) \(chapter.words[w]) moved to (\(moved.chapter), \(moved.word))")
+            }
+        }
+    }
+
     /// Where v2 and v3 produce the same text, v3 must not change a word (the step is not a rewrite).
     @Test func constructFreeTextIsIdenticalInV2AndV3() throws {
         let epub = EPUBFixture.epub(
@@ -141,7 +185,12 @@ struct ExtractionVersionStepEndToEndTests {
             .appendingPathComponent("Documents/Development/Playwrite/the-second-time/final/epub")
         let books = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.pathExtension == "epub" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-        guard !books.isEmpty else { return }
+        // Missing books must fail loudly: a silent return here once let this check pass on a machine
+        // that could not see them.
+        guard !books.isEmpty else {
+            Issue.record("the seven real books are missing from \(dir.path): this check cannot run")
+            return
+        }
         #expect(books.count == 7, "expected the seven real books, found \(books.count)")
 
         var report: [String] = []
