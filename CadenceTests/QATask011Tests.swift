@@ -12,7 +12,7 @@ import Foundation
 // OC-011-4 mid-sentence resume                      red if the resume start is not the saved word
 // OC-011-5 sentence text/pauses unchanged vs 771206c red if text or pause weights move (cache/saved places)
 // OC-011-6 edges                                    literals
-// OC-011-7 enriched SSML that differs in punctuation falls back to re-tokenizing (KNOWN ISSUE probe)
+// OC-011-7 enriched SSML that differs in punctuation falls back to re-tokenizing
 
 @MainActor enum QA11 {
     /// UTF-16 slice of `s`, or "<OOB>" when the range is outside it (so an out-of-range span is a red test, not a trap).
@@ -239,6 +239,41 @@ import Foundation
         #expect(bad.isEmpty, "\(url.lastPathComponent): \(bad.count) problems; first \(bad.prefix(3))")
     }
 
+
+    // OC-011-2 (engine layer: the willSpeakRange -> global chapter token the highlight actually reads)
+    @Test(.enabled(if: BookCorpus.present), arguments: BookCorpus.epubs)
+    func engineHighlightIndexIsTheChapterWordIndex(url: URL) throws {
+        // given each real sentence spoken three ways (plain text, hand-marked-up SSML, lexicon respelling), when the engine maps
+        // the range of word k to a global token, then it is exactly the chapter index of the word written there
+        let entries = [PronunciationLexicon.Entry(word: "and", spokenAs: "an end now")]
+        var bad: [String] = []
+        var checked = 0
+        for chapter in try QA11.chapters(url) {
+            for (i, s) in SentenceChunker.sentences(text: chapter.plainText, tokens: chapter.words, from: 0).enumerated() {
+                let first = s.firstTokenIndex
+                let plain = AppleSpeechEngine.UtteranceContext(baseTokenIndex: first, strippedText: s.text, isLast: false, words: s.layout)
+                let (src, starts) = QA11.markedUpSource(for: s)
+                let ssml = AppleSpeechEngine.UtteranceContext(baseTokenIndex: first, strippedText: s.text, isLast: false, ssmlSource: src, words: s.layout)
+                let sub = PronunciationLexicon.substituteForSpeech(entries: entries, layout: s.layout)
+                let lex = AppleSpeechEngine.UtteranceContext(baseTokenIndex: first, strippedText: sub.text, isLast: false, remap: sub.remap,
+                                                            words: WordLayout(text: sub.text, spans: sub.spokenSpans))
+                for k in 0..<s.tokenCount {
+                    checked += 1
+                    let p = AppleSpeechEngine.globalToken(forNSRange: NSRange(location: s.wordSpans[k].lowerBound, length: 1), in: plain)
+                    let m = AppleSpeechEngine.globalToken(forNSRange: NSRange(location: starts[k], length: 1), in: ssml)
+                    if p != first + k { bad.append("\(chapter.title) s\(i) plain word \(k): \(String(describing: p)) want \(first + k)"); break }
+                    if m != first + k { bad.append("\(chapter.title) s\(i) ssml word \(k): \(String(describing: m)) want \(first + k)"); break }
+                }
+                for (j, span) in sub.spokenSpans.enumerated() {
+                    let g = AppleSpeechEngine.globalToken(forNSRange: NSRange(location: span.lowerBound, length: 1), in: lex)
+                    if g != first + sub.remap[j] { bad.append("\(chapter.title) s\(i) lexicon spoken \(j): \(String(describing: g)) want \(first + sub.remap[j])"); break }
+                }
+            }
+        }
+        #expect(checked > 10000)
+        #expect(bad.isEmpty, "\(url.lastPathComponent): \(bad.count) problems; first \(bad.prefix(3))")
+    }
+
     // OC-011-5
     @Test(.enabled(if: BookCorpus.present), arguments: BookCorpus.epubs)
     func sentenceTextAndPausesMatchTheBaseline(url: URL) throws {
@@ -369,6 +404,23 @@ import Foundation
         #expect(sub.spokenSpans.map { QA11.slice(sub.text, $0) } == ["I", "met", "her", "my", "oh", "nee", "at", "the", "door"])
         let m = SSMLOffsetMap(source: ProsodyEnricher.wrap(sub.text), words: WordLayout(text: sub.text, spans: sub.spokenSpans))
         #expect(m.tokens.map(\.text) == ["I", "met", "her", "my", "oh", "nee", "at", "the", "door"])
+    }
+
+
+    // OC-011-3 (literal): a split must really split, not fall back to the whole sentence
+    @Test func dialogueSplitsNarrationAroundAQuoteAndKeepsEveryWord() {
+        // given narration, a quote, narration in one sentence, when split, then 3 pieces holding 2+2+2 words, quote in the middle
+        let c = QA11.fixture("He said, \u{201C}hello there,\u{201D} and left.")
+        let sentences = SentenceChunker.sentences(text: c.text, tokens: c.words, from: 0)
+        #expect(sentences.count == 1)
+        let scans = DialogueSplitter.scans(for: sentences, within: sentences)
+        let pieces = DialogueSplitter.pieces(for: sentences[0], scan: scans[0])
+        #expect(pieces.map(\.isDialogue) == [false, true, false])
+        #expect(pieces.map(\.tokenCount) == [2, 2, 2])
+        #expect(pieces.map(\.firstTokenOffset) == [0, 2, 4])
+        let spoken = pieces.map { p in p.wordSpans.map { QA11.slice(p.text, $0) } }
+        #expect(spoken == [["He", "said"], ["hello", "there"], ["and", "left"]])
+        #expect(pieces.map(\.endsSentence) == [false, false, true])
     }
 
     @Test func layoutRefusesNonWhitespaceMismatch() {
