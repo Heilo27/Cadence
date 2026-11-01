@@ -15,10 +15,7 @@ enum HTMLText {
     static func extract(from html: String) -> String {
         var s = html
 
-        // Drop entire <head>, <style>, <script> blocks.
-        for tag in ["head", "style", "script"] {
-            s = removeBlock(tag: tag, from: s)
-        }
+        s = removeNonContent(from: s)
 
         // Preserve scene breaks BEFORE we strip tags. EPUBs mark them as an image
         // (`<img … alt="* * *"/>`), an `<hr>`, or a specially-classed empty
@@ -28,16 +25,21 @@ enum HTMLText {
 
         // Turn block-level boundaries into paragraph breaks before stripping tags.
         let blockBreaks = ["</p>", "</div>", "</h1>", "</h2>", "</h3>", "</h4>",
-                           "</h5>", "</h6>", "</li>", "<br>", "<br/>", "<br />"]
+                           "</h5>", "</h6>", "</li>"]
         for token in blockBreaks {
             s = s.replacingOccurrences(of: token, with: "\n\n", options: .caseInsensitive)
         }
+        // A <br> is a line break INSIDE a paragraph (verse, addresses, signatures), not a paragraph
+        // break: one "\n". Source indentation around it goes with it, so `<br/>\n   next` stays one
+        // line break. (The reader and the sentence chunker both treat a lone "\n" as a soft break
+        // and only a blank line as a paragraph break.)
+        s = replace(pattern: "[ \\t]*(?:\\r?\\n[ \\t]*)?<br(?:\\s[^>]*)?/?>(?:[ \\t]*\\r?\\n)?[ \\t]*", in: s, with: "\n")
 
         // Remove all remaining tags.
         s = s.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
 
-        // Decode the common named/numeric entities.
-        s = decodeEntities(s)
+        // Decode named and numeric character references, once.
+        s = HTMLEntities.decode(s)
 
         // Collapse runs of blank lines and trailing spaces into tidy paragraphs.
         s = s.replacingOccurrences(of: "[ \\t]+", with: " ", options: .regularExpression)
@@ -45,15 +47,29 @@ enum HTMLText {
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// The chapter's title: the first non-empty `<h1>`, else `<h2>`, else `<h3>` of the BODY, else the
+    /// `<title>`. Head/style/script are cut away first, so none of their text can be mistaken for a
+    /// heading; the text has its tags removed, entities decoded and whitespace folded to single spaces.
     static func firstHeading(from html: String) -> String? {
-        for tag in ["h1", "h2", "h3", "title"] {
-            if let m = html.range(of: "<\(tag)[^>]*>(.*?)</\(tag)>",
-                                  options: [.regularExpression, .caseInsensitive]) {
-                let inner = String(html[m])
-                let text = inner.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-                let decoded = decodeEntities(text).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !decoded.isEmpty { return decoded }
-            }
+        let body = removeNonContent(from: html)
+        for tag in ["h1", "h2", "h3"] {
+            if let text = firstNonEmptyElementText(tag: tag, in: body) { return text }
+        }
+        return firstNonEmptyElementText(tag: "title", in: html)
+    }
+
+    private static func firstNonEmptyElementText(tag: String, in html: String) -> String? {
+        guard let re = try? NSRegularExpression(
+            pattern: openTag(tag) + "(.*?)</\(tag)\\s*>", options: [.caseInsensitive, .dotMatchesLineSeparators]
+        ) else { return nil }
+        let ns = html as NSString
+        for m in re.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
+            var inner = ns.substring(with: m.range(at: 1))
+            inner = replace(pattern: "<br(?:\\s[^>]*)?/?>", in: inner, with: " ")
+            inner = replace(pattern: "<[^>]+>", in: inner, with: "")
+            inner = HTMLEntities.decode(inner)
+            inner = replace(pattern: "\\s+", in: inner, with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !inner.isEmpty { return inner }
         }
         return nil
     }
@@ -72,8 +88,12 @@ enum HTMLText {
         //    (an <img> or a few asterisks) becomes the dinkus; one that holds
         //    prose is the scene's first paragraph (Calibre's "break" class), so
         //    the dinkus goes before it and the prose is kept.
+        let sceneClass = "class=\"(?:[^\"]*\\s)?(?:dinkus|asterism|scene[-_]?break|section[-_]?break|separator|break)(?:\\s[^\"]*)?\""
+        // An empty-element `<p class="break"/>` is its own separator (matched first so the paragraph
+        // pattern below can never run on from it into the next paragraph).
+        s = replace(pattern: "<p(?=[\\s/>])[^>]*\(sceneClass)[^>]*/>", in: s, with: marker)
         s = replaceMatches(
-            of: "<p[^>]*class=\"(?:[^\"]*\\s)?(?:dinkus|asterism|scene[-_]?break|section[-_]?break|separator|break)(?:\\s[^\"]*)?\"[^>]*>(.*?)</p>",
+            of: "<p(?=[\\s/>])[^>]*\(sceneClass)[^>]*(?<!/)>(.*?)</p\\s*>",
             in: s
         ) { whole, inner in
             let text = inner.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
@@ -99,7 +119,8 @@ enum HTMLText {
     /// whole match and its first capture group.
     private static func replaceMatches(of pattern: String, in s: String,
                                        transform: (String, String) -> String) -> String {
-        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return s }
+        guard let re = try? NSRegularExpression(
+            pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) else { return s }
         let ns = s as NSString
         var out = ""
         var last = 0
@@ -113,51 +134,26 @@ enum HTMLText {
         return out
     }
 
-    private static func removeBlock(tag: String, from s: String) -> String {
-        s.replacingOccurrences(
-            of: "<\(tag)[^>]*>.*?</\(tag)>",
-            with: "",
-            options: [.regularExpression, .caseInsensitive]
-        )
-    }
-
-    private static func decodeEntities(_ s: String) -> String {
-        var out = s
-        let named = [
-            "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"",
-            "&apos;": "'", "&nbsp;": " ", "&mdash;": "—", "&ndash;": "–",
-            "&hellip;": "…", "&lsquo;": "\u{2018}", "&rsquo;": "\u{2019}",
-            "&ldquo;": "\u{201C}", "&rdquo;": "\u{201D}", "&#39;": "'"
-        ]
-        for (k, v) in named { out = out.replacingOccurrences(of: k, with: v) }
-        // Numeric entities &#NNN; and &#xHHH;
-        out = decodeNumericEntities(out)
-        return out
-    }
-
-    private static func decodeNumericEntities(_ s: String) -> String {
-        guard s.contains("&#") else { return s }
-        var result = ""
-        var i = s.startIndex
-        while i < s.endIndex {
-            if s[i] == "&", let semi = s[i...].firstIndex(of: ";"),
-               s.index(after: i) < s.endIndex, s[s.index(after: i)] == "#" {
-                let entity = s[s.index(i, offsetBy: 2)..<semi]
-                var scalarValue: UInt32?
-                if entity.hasPrefix("x") || entity.hasPrefix("X") {
-                    scalarValue = UInt32(entity.dropFirst(), radix: 16)
-                } else {
-                    scalarValue = UInt32(entity, radix: 10)
-                }
-                if let v = scalarValue, let scalar = Unicode.Scalar(v) {
-                    result.append(Character(scalar))
-                    i = s.index(after: semi)
-                    continue
-                }
-            }
-            result.append(s[i])
-            i = s.index(after: i)
+    /// Cuts out everything that is not reading text: comments and the `<head>`, `<style>` and `<script>`
+    /// elements. These routinely span many lines, so `.` must match a newline.
+    private static func removeNonContent(from html: String) -> String {
+        var s = replace(pattern: "<!--.*?-->", in: html, with: "")
+        for tag in ["head", "style", "script"] {
+            s = replace(pattern: openTag(tag) + ".*?</\(tag)\\s*>", in: s, with: "")
         }
-        return result
+        return s
+    }
+
+    /// An opening `<tag ...>` and nothing else: not `<header>` for "head", and not a self-closing
+    /// `<script src="x"/>` (which has no end tag, so a lazy match would run on into the page).
+    private static func openTag(_ tag: String) -> String { "<\(tag)(?:\\s[^>]*)?(?<!/)>" }
+
+    /// Regex replace, case-insensitive, `.` matching newlines. `with` is a literal (no `$n` templates).
+    private static func replace(pattern: String, in s: String, with replacement: String) -> String {
+        guard let re = try? NSRegularExpression(
+            pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) else { return s }
+        return re.stringByReplacingMatches(
+            in: s, range: NSRange(location: 0, length: (s as NSString).length),
+            withTemplate: NSRegularExpression.escapedTemplate(for: replacement))
     }
 }
