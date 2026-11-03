@@ -64,7 +64,8 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     /// A snapshot of the user's pronunciation corrections (set by the session when
     /// a book is opened). AVSpeech ignores SSML `<sub>`/`<phoneme>`, so corrections
     /// are applied by substituting the respelling into the spoken text — see
-    /// `fillBuffer`. A plain-value snapshot keeps the synchronous producer off the
+    /// `enqueue` and `SpokenForms`, which do it on top of whatever prosody the
+    /// sentence has. A plain-value snapshot keeps the synchronous producer off the
     /// `@MainActor` lexicon.
     var pronunciationEntries: [PronunciationLexicon.Entry]?
 
@@ -197,24 +198,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
             let sentence = sentences[index]
             let isLast = (index == sentences.count - 1)
 
-            // Pronunciation corrections win over prosody on the (rare) sentences
-            // that contain a corrected word: AVSpeech ignores SSML <sub>/<phoneme>,
-            // so the ONLY way to change how a word sounds is to substitute the
-            // respelling directly into the spoken text. We speak that plain
-            // (skipping prosody for this sentence) and carry a token remap so the
-            // highlight still lands on the written word.
-            if let entries = pronunciationEntries, !entries.isEmpty,
-               case let sub = PronunciationLexicon.substituteForSpeech(
-                    entries: entries, layout: sentence.layout),
-               sub.text != sentence.text {
-                // (Never split: the remap is keyed to the whole sentence.)
-                let voice = dialogueVoice.flatMap { v in
-                    DialogueSplitter.unsplit(sentence, scan: scanFor(index)).isDialogue ? v : nil }
-                enqueue(ssml: ProsodyEnricher.wrap(sub.text),
-                        baseTokenIndex: sentence.firstTokenIndex, isLast: isLast,
-                        boundary: sentence.pauseAfter, remap: sub.remap, voice: voice,
-                        words: WordLayout(text: sub.text, spans: sub.spokenSpans))
-            } else if let dialogueVoice,
+            if let dialogueVoice,
                       case let pieces = DialogueSplitter.pieces(for: sentence, scan: scanFor(index)),
                       pieces.count > 1 {
                 // Mixed narration + dialogue: one utterance per piece, each in its voice.
@@ -254,19 +238,24 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     }
 
     private func enqueue(ssml: String, baseTokenIndex: Int, isLast: Bool,
-                         boundary: PauseShaper.Boundary, remap: [Int]? = nil,
+                         boundary: PauseShaper.Boundary,
                          voice: AVSpeechSynthesisVoice? = nil, endsSentence: Bool = true,
                          words: WordLayout) {
+        // Honorifics ("Mr." -> "Mister") and pronunciation respellings are spliced into the text
+        // the voice reads, on top of whatever SSML this sentence has (baked prosody, a dialogue
+        // piece, or plain). The highlight maps back to the written words through `spoken.remap`.
+        let spoken = SpokenForms.speakable(ssml: ssml, words: words,
+                                           entries: pronunciationEntries ?? [], honorifics: true)
         // The pause after this sentence is its post-utterance delay (PauseShaper.Boundary).
-        let built = SpeechTuning.build(ssml: ssml, gender: currentGender,
+        let built = SpeechTuning.build(ssml: spoken.ssml, gender: currentGender,
                                        rateMultiplier: baseRate, boundary: boundary,
                                        voice: voice)
         let utterance = built.utterance
 
         let stripped = utterance.speechString
         contexts[ObjectIdentifier(utterance)] = UtteranceContext(
-            baseTokenIndex: baseTokenIndex, strippedText: stripped, isLast: isLast, remap: remap,
-            endsSentence: endsSentence, ssmlSource: built.ssmlSource, words: words)
+            baseTokenIndex: baseTokenIndex, strippedText: stripped, isLast: isLast, remap: spoken.remap,
+            endsSentence: endsSentence, ssmlSource: built.ssmlSource, words: spoken.words)
         synth.speak(utterance)
     }
 

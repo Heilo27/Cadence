@@ -25,6 +25,7 @@ enum SentenceBoundary {
     static let alwaysContinue: Set<String> = [
         "mr", "mrs", "ms", "dr", "st", "mt", "prof", "capt", "col", "gen",
         "lt", "sgt", "rev", "hon", "vs", "fr", "gov", "pres", "sen", "rep", "mme", "mlle",
+        "messrs", "mmes", "drs",
         "e.g", "i.e", "cf", "viz",
     ]
 

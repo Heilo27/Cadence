@@ -3,9 +3,10 @@ import Observation
 
 /// User-defined pronunciation corrections. Each entry maps a written word/phrase
 /// to how it should be SPOKEN — e.g. "Hermione" → "her my oh nee" — without
-/// changing the text shown on screen. Applied as SSML `<sub alias="…">` before
-/// synthesis, so it works with the neural voice and doesn't affect highlighting
-/// (the displayed/tokenized text is unchanged).
+/// changing the text shown on screen. An entry for a word also covers its plural and
+/// possessive forms. Spoken by splicing the respelling into the text the voice reads
+/// (`SpokenForms`); `AVSpeechSynthesizer` ignores SSML `<sub alias>`. Highlighting stays on
+/// the written word.
 ///
 /// Persisted app-wide (a corrected name should read right in every book).
 @MainActor
@@ -43,24 +44,62 @@ final class PronunciationLexicon {
 
     // MARK: Application
 
-    /// Rewrite a plain sentence, wrapping any matched words in SSML `<sub>`. Case-
-    /// insensitive, whole-word matches only (so "Sam" doesn't hit "Samuel").
-    /// Longer words are applied first so multi-word phrases win over their parts.
+    /// Endings an entry also covers: plural, possessive, plural possessive ("Weasleys", "Weasley's",
+    /// "Weasley\u{2019}s", "Weasleys'", "Weasleys\u{2019}").
+    private nonisolated static let suffixes: Set<String> = ["s", "'s", "\u{2019}s", "s'", "s\u{2019}"]
+
+    /// How `word` should be spoken: the entry's respelling for an exact (case-insensitive) match, else
+    /// the longest entry the word is that entry plus one of `suffixes`, with the suffix as written
+    /// ("Weasleys" with Weasley as "wee zlee" is "wee zlees"). A longer explicit entry beats the
+    /// suffix of a shorter one: with Weasleys as "wizzles" too, "Weasleys\u{2019}" is "wizzles\u{2019}". nil for any other word, so "Sam" does not
+    /// hit "Samuel" and "Weasleyish" is left alone.
+    nonisolated static func spoken(for word: String, entries: [Entry]) -> String? {
+        guard !entries.isEmpty, !word.isEmpty else { return nil }
+        if let exact = entries.first(where: { $0.word.compare(word, options: .caseInsensitive) == .orderedSame }) {
+            return exact.spokenAs
+        }
+        for entry in entries.sorted(by: { $0.word.count > $1.word.count }) where word.count > entry.word.count {
+            let stem = String(word.prefix(entry.word.count))
+            guard stem.compare(entry.word, options: .caseInsensitive) == .orderedSame else { continue }
+            let remainder = String(word.dropFirst(entry.word.count))
+            if suffixes.contains(remainder.lowercased()) { return entry.spokenAs + remainder }
+            // An entry that already ends in "s" (an explicit plural) takes the bare possessive apostrophe.
+            if entry.word.lowercased().hasSuffix("s"), apostrophes.contains(remainder) {
+                return entry.spokenAs + remainder
+            }
+        }
+        return nil
+    }
+
+    /// The possessive mark alone, which an entry already ending in "s" takes ("Weasleys\u{2019}").
+    private nonisolated static let apostrophes: Set<String> = ["'", "\u{2019}"]
+
+    /// Rewrite a plain sentence, wrapping any matched words in SSML `<sub>`. Case-insensitive, whole
+    /// words (with the plural and possessive forms of `spoken(for:)`), so "Sam" doesn't hit "Samuel".
+    /// One pass over the sentence, longer words first, so a phrase wins over its parts and an alias
+    /// that was just written is never matched again.
     func applySSML(to sentence: String) -> String {
         guard !entries.isEmpty else { return sentence }
-        var result = sentence
-        for entry in entries.sorted(by: { $0.word.count > $1.word.count }) {
-            let pattern = "\\b" + NSRegularExpression.escapedPattern(for: entry.word) + "\\b"
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
-            else { continue }
-            let alias = xmlAttrEscape(entry.spokenAs)
-            // Keep the original written word as the element's text (unused by the
-            // synth, which speaks the alias), escaping it for XML safety.
-            let range = NSRange(result.startIndex..., in: result)
-            result = regex.stringByReplacingMatches(
-                in: result, range: range,
-                withTemplate: "<sub alias=\"\(alias)\">$0</sub>")
+        let alternatives = entries.sorted { $0.word.count > $1.word.count }
+            .map { NSRegularExpression.escapedPattern(for: $0.word) }
+            .joined(separator: "|")
+        // The word, an optional plural/possessive ending, then no further word characters (and no
+        // apostrophe-and-letter, which would be a contraction like "Sam'll").
+        let pattern = "\\b(?:" + alternatives + ")(?:['\u{2019}]?s|s['\u{2019}])?(?!\\w)(?!['\u{2019}]\\w)"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+        else { return sentence }
+        let ns = sentence as NSString
+        var result = ""
+        var last = 0
+        for match in regex.matches(in: sentence, range: NSRange(location: 0, length: ns.length)) {
+            let matched = ns.substring(with: match.range)
+            guard let alias = Self.spoken(for: matched, entries: entries) else { continue }
+            result += ns.substring(with: NSRange(location: last, length: match.range.location - last))
+            // Keep the original written word as the element's text.
+            result += "<sub alias=\"\(xmlAttrEscape(alias))\">\(matched)</sub>"
+            last = match.range.location + match.range.length
         }
+        result += ns.substring(from: last)
         return result
     }
 
@@ -73,58 +112,15 @@ final class PronunciationLexicon {
     ///
     /// Example: source "I met Hermione." (tokens I=0, met=1, Hermione=2) with
     /// Hermione→"her my oh nee" yields spoken "I met her my oh nee." and
-    /// remap [0,1,2,2,2,2].
+    /// remap [0,1,2,2,2,2,3] (the final period is not a word).
     ///
     /// The source words are the chapter's (`layout`), never a re-tokenization of the sentence.
     /// `spokenSpans` places each spoken word in the returned text, one per `remap` entry.
     nonisolated static func substituteForSpeech(
         entries: [Entry], layout: WordLayout
     ) -> (text: String, remap: [Int], spokenSpans: [Range<Int>]) {
-        // Longer phrases first so they win over their parts.
-        let sorted = entries.sorted { $0.word.count > $1.word.count }
-        guard !sorted.isEmpty, !layout.spans.isEmpty else {
-            return (layout.text, Array(layout.spans.indices), layout.spans)
-        }
-
-        // Walk the source word-by-word, emitting either the original word or its respelling,
-        // tracking the source offset for every emitted word.
-        let units = Array(layout.text.utf16)
-        func string(_ r: Range<Int>) -> String { String(decoding: units[r], as: UTF16.self) }
-
-        var out: [UInt16] = []
-        var remap: [Int] = []
-        var spokenSpans: [Range<Int>] = []
-        var cursor = 0
-
-        for (offset, span) in layout.spans.enumerated() {
-            let lo = max(span.lowerBound, cursor)
-            let hi = max(span.upperBound, lo)
-            // Emit the inter-word text (spaces, punctuation) verbatim.
-            out += units[cursor..<lo]
-            cursor = hi
-            let word = string(lo..<hi)
-
-            if let respelling = sorted.first(where: {
-                $0.word.compare(word, options: .caseInsensitive) == .orderedSame
-            })?.spokenAs {
-                // Replace the written word with its respelling; every respelled
-                // sub-word points back to this source offset.
-                let base = out.count
-                out += Array(respelling.utf16)
-                let sub = WordLayout.retokenized(respelling).spans
-                    .map { (base + $0.lowerBound)..<(base + $0.upperBound) }
-                let spans = sub.isEmpty ? [base..<out.count] : sub
-                remap.append(contentsOf: Array(repeating: offset, count: spans.count))
-                spokenSpans.append(contentsOf: spans)
-            } else {
-                spokenSpans.append(out.count..<(out.count + hi - lo))
-                remap.append(offset)
-                out += units[lo..<hi]
-            }
-        }
-        // Trailing text after the last word (final punctuation).
-        out += units[cursor...]
-        return (String(decoding: out, as: UTF16.self), remap, spokenSpans)
+        let r = SpokenForms.plain(layout: layout, entries: entries, honorifics: false)
+        return (r.text, r.remap, r.spans)
     }
 
     /// The same for a sentence that is not a chapter fragment (tests, ad-hoc text): its words are

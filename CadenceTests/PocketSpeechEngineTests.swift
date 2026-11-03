@@ -514,3 +514,17 @@ extension PocketSpeechEngineTests {
         #expect(rec.failures.count == 1)
     }
 }
+
+// TASK-012: the HD voice is sent the spoken honorific, while every word is still reported on the written token.
+extension PocketSpeechEngineTests {
+    @Test func honorificsReachTheSynthesizerAsWordsAndTheHighlightStaysOnTheWrittenToken() async {
+        let text = "He met Mr. Weasley and Dr. Smith. It was fine."
+        let synth = StubSynth(), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.speak(text: text, tokens: Tokenizer.tokenize(text), from: 0, rate: 1.0, gender: .female)
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(synth.texts == ["He met Mister Weasley and Doctor Smith.", "It was fine."])
+        #expect(rec.words.map(\.tokenIndex) == Array(0..<10))
+        #expect(rec.failures.isEmpty)
+    }
+}
