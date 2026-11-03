@@ -217,7 +217,10 @@ final class PocketSpeechEngine: SpeechEngine {
         let synth = synthesizer
         let sr = sampleRate
         var audio: [Float] = []
-        for (i, chunk) in PocketTextChunker.chunks(for: sentence.text).enumerated() {
+        // The voice speaks honorifics as words ("Mr." -> "Mister"), from the same table as the
+        // system voice. The highlight stays on the written words (`tokens`).
+        let spoken = SpokenForms.plain(layout: sentence.layout, entries: [], honorifics: true)
+        for (i, chunk) in PocketTextChunker.chunks(for: spoken.text).enumerated() {
             let raw = try await withFirstResult(timeout: config.synthTimeout) {
                 try await synth.synthesize(text: chunk, voice: voice)
             }
@@ -232,7 +235,8 @@ final class PocketSpeechEngine: SpeechEngine {
             let hi = min(sentence.firstTokenIndex + sentence.tokenCount, tokens.count)
             let slice = Array(tokens[lo..<hi])
             if !slice.isEmpty {
-                let timed = Self.timedTokens(slice, in: text)
+                let timed = Self.timedTokens(slice, in: text, spokenWords: spoken.spokenWords,
+                                             periodDropped: spoken.periodDropped)
                 let duration = Double(audio.count) / sr
                 let spans = await alignedSpans(timed, audio: audio, duration: duration)
                 var previous = 0
@@ -360,14 +364,18 @@ final class PocketSpeechEngine: SpeechEngine {
         }
     }
 
-    private static func timedTokens(_ slice: [WordToken], in text: String) -> [TimedToken] {
+    /// What the aligner listens for: each written word as it is spoken (`spokenWords`, by index in the
+    /// slice) and no pause after a word whose period is not spoken.
+    private static func timedTokens(_ slice: [WordToken], in text: String,
+                                    spokenWords: [Int: String], periodDropped: Set<Int>) -> [TimedToken] {
         slice.enumerated().map { i, token in
             var weight = 0.0
-            if i + 1 < slice.count, token.range.upperBound <= slice[i + 1].range.lowerBound {
+            if i + 1 < slice.count, !periodDropped.contains(i),
+               token.range.upperBound <= slice[i + 1].range.lowerBound {
                 weight = TimedToken.pauseWeight(forGap: text[token.range.upperBound..<slice[i + 1].range.lowerBound],
                                                 before: token.text, after: slice[i + 1].text)
             }
-            return TimedToken(text: token.text, pauseAfter: weight)
+            return TimedToken(text: spokenWords[i] ?? token.text, pauseAfter: weight)
         }
     }
 }

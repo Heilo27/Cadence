@@ -22,6 +22,9 @@ struct SSMLOffsetMap {
     /// Per token: the SOURCE offset where it starts, and where it ends (exclusive).
     private let tokenSourceStart: [Int]
     private let tokenSourceEnd: [Int]
+    /// Per UTF-16 unit of `text`: the SOURCE span it came from.
+    private let unitStart: [Int]
+    private let unitEnd: [Int]
 
     /// `words` are the sentence's chapter words, placed on the text content of `source`. They are
     /// required: nothing here tokenizes the text on its own, because that drifts off `chapter.words`.
@@ -49,6 +52,8 @@ struct SSMLOffsetMap {
         self.tokens = tokens
         self.tokenSourceStart = starts
         self.tokenSourceEnd = ends
+        self.unitStart = unitStart
+        self.unitEnd = unitEnd
     }
 
     /// The text content of an SSML source: tags removed, entities decoded.
@@ -114,6 +119,13 @@ struct SSMLOffsetMap {
         let (end, overflow) = range.location.addingReportingOverflow(max(range.length, 1))
         guard !overflow else { return nil }
         return tokenSourceStart.indices.first { tokenSourceStart[$0] < end && range.location < tokenSourceEnd[$0] }
+    }
+
+    /// The SOURCE span that produced a run of the text content's UTF-16 units (tags between them
+    /// included). nil for an empty or out-of-range run.
+    func sourceRange(ofContentUnits units: Range<Int>) -> Range<Int>? {
+        guard !units.isEmpty, units.lowerBound >= 0, units.upperBound <= unitStart.count else { return nil }
+        return unitStart[units.lowerBound]..<unitEnd[units.upperBound - 1]
     }
 
     /// Source offset where word `index` starts (for tests and diagnostics).

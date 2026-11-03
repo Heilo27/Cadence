@@ -317,7 +317,7 @@ final class ProsodyBaker {
         return "<speak>\(t)</speak>"
     }
 
-    static func xmlEscape(_ s: String) -> String {
+    nonisolated static func xmlEscape(_ s: String) -> String {
         s.replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
