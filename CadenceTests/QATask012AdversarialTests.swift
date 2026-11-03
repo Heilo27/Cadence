@@ -93,10 +93,8 @@ struct QATask012AdversarialTests {
         let plural = [weasley, Entry(word: "Weasleys", spokenAs: "wizzles")]
         #expect(PronunciationLexicon.spoken(for: "Weasleys", entries: plural) == "wizzles")
         // The explicit plural entry is the more specific one; the possessive of it should use it, not the singular's.
-        #expect(PronunciationLexicon.spoken(for: "Weasleys’", entries: plural) == "wizzles’" || PronunciationLexicon.spoken(for: "Weasleys’", entries: plural) == "wee zlees’",
-                "documents which wins")
-        #expect(PronunciationLexicon.spoken(for: "Weasleys’", entries: plural) == "wee zlees’",
-                Comment(rawValue: "BUG pin: explicit entry 'Weasleys' ignored for Weasleys’ (singular entry + s’ chosen)"))
+        #expect(PronunciationLexicon.spoken(for: "Weasleys’", entries: plural) == "wizzles’",
+                "the explicit entry 'Weasleys' beats Weasley + s’")
     }
 
     // MARK: 4. Injection

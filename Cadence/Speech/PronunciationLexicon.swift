@@ -50,7 +50,8 @@ final class PronunciationLexicon {
 
     /// How `word` should be spoken: the entry's respelling for an exact (case-insensitive) match, else
     /// the longest entry the word is that entry plus one of `suffixes`, with the suffix as written
-    /// ("Weasleys" with Weasley as "wee zlee" is "wee zlees"). nil for any other word, so "Sam" does not
+    /// ("Weasleys" with Weasley as "wee zlee" is "wee zlees"). A longer explicit entry beats the
+    /// suffix of a shorter one: with Weasleys as "wizzles" too, "Weasleys\u{2019}" is "wizzles\u{2019}". nil for any other word, so "Sam" does not
     /// hit "Samuel" and "Weasleyish" is left alone.
     nonisolated static func spoken(for word: String, entries: [Entry]) -> String? {
         guard !entries.isEmpty, !word.isEmpty else { return nil }
@@ -62,9 +63,16 @@ final class PronunciationLexicon {
             guard stem.compare(entry.word, options: .caseInsensitive) == .orderedSame else { continue }
             let remainder = String(word.dropFirst(entry.word.count))
             if suffixes.contains(remainder.lowercased()) { return entry.spokenAs + remainder }
+            // An entry that already ends in "s" (an explicit plural) takes the bare possessive apostrophe.
+            if entry.word.lowercased().hasSuffix("s"), apostrophes.contains(remainder) {
+                return entry.spokenAs + remainder
+            }
         }
         return nil
     }
+
+    /// The possessive mark alone, which an entry already ending in "s" takes ("Weasleys\u{2019}").
+    private nonisolated static let apostrophes: Set<String> = ["'", "\u{2019}"]
 
     /// Rewrite a plain sentence, wrapping any matched words in SSML `<sub>`. Case-insensitive, whole
     /// words (with the plural and possessive forms of `spoken(for:)`), so "Sam" doesn't hit "Samuel".

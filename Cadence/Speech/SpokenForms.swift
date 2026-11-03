@@ -10,7 +10,7 @@ enum Honorifics {
     /// Saint or Street depending on the sentence.
     nonisolated static let spoken: [String: String] = [
         "mr": "Mister", "mrs": "Missus", "ms": "Miz", "dr": "Doctor",
-        "prof": "Professor", "messrs": "Messieurs",
+        "prof": "Professor", "messrs": "Messieurs", "drs": "Doctors", "mmes": "Mesdames",
     ]
 
     /// Stems that an ALL-CAPS word may be read as an honorific even without a period ("MR SMITH").

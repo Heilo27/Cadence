@@ -13,7 +13,7 @@ struct HonorificTests {
     @Test func tableSpeaksEveryHonorificAsAWord() {
         let table: [(String, String)] = [
             ("Mr", "Mister"), ("Mrs", "Missus"), ("Ms", "Miz"), ("Dr", "Doctor"),
-            ("Prof", "Professor"), ("Messrs", "Messieurs"),
+            ("Prof", "Professor"), ("Messrs", "Messieurs"), ("Drs", "Doctors"), ("Mmes", "Mesdames"),
         ]
         for (written, spoken) in table {
             #expect(Honorifics.spokenForm(of: written, periodFollows: true) == spoken, "\(written).")
@@ -30,6 +30,9 @@ struct HonorificTests {
         // "MS" and "DR" with no period are an initialism, a file type, a disease: never an honorific.
         #expect(Honorifics.spokenForm(of: "MS", periodFollows: false) == nil)
         #expect(Honorifics.spokenForm(of: "DR", periodFollows: false) == nil)
+        // "DRS" (a racing system) is not an honorific without a period; "MMES." is.
+        #expect(Honorifics.spokenForm(of: "DRS", periodFollows: false) == nil)
+        #expect(Honorifics.spokenForm(of: "MMES", periodFollows: true) == "Mesdames")
         // "5 ms. later" is milliseconds, not Miz.
         #expect(Honorifics.spokenForm(of: "ms", periodFollows: true) == nil)
         #expect(Honorifics.spokenForm(of: "dr", periodFollows: false) == nil)
@@ -179,6 +182,20 @@ struct HonorificTests {
         }
     }
 
+    @Test func pluralHonorificsAreSpokenAsWordsWithoutTheirPeriod() {
+        let out = speak("<speak>Drs. Smith and Mmes. Jones met.</speak>", "Drs. Smith and Mmes. Jones met.")
+        #expect(out.ssml == "<speak>Doctors Smith and Mesdames Jones met.</speak>")
+    }
+
+    // MARK: A pronunciation entry can override an honorific (all of them: it cannot tell Dr. from Drive)
+
+    @Test func aLexiconEntryForAnHonorificReplacesEveryUseOfIt() {
+        let entries = [PronunciationLexicon.Entry(word: "Dr", spokenAs: "Drive")]
+        let r = SpokenForms.plain(layout: .retokenized("Dr. Smith lives on Elm Dr. today."), entries: entries, honorifics: true)
+        // The entry wins over "Doctor" everywhere, and its period is kept (only an honorific drops it).
+        #expect(r.text == "Drive. Smith lives on Elm Drive. today.")
+    }
+
     // MARK: The lexicon covers suffixed forms
 
     private let weasley = [PronunciationLexicon.Entry(word: "Weasley", spokenAs: "wee zlee")]
@@ -203,6 +220,16 @@ struct HonorificTests {
         #expect(PronunciationLexicon.spoken(for: "Weasleys", entries: both) == "weez")
         #expect(PronunciationLexicon.spoken(for: "Weasley", entries: both) == "wee zlee")
         #expect(PronunciationLexicon.spoken(for: "Weasley's", entries: both) == "wee zlee's")
+    }
+
+    @Test func aLongerExplicitEntryWinsForThePossessive() {
+        let both = weasley + [PronunciationLexicon.Entry(word: "Weasleys", spokenAs: "wizzles")]
+        #expect(PronunciationLexicon.spoken(for: "Weasleys\u{2019}", entries: both) == "wizzles\u{2019}")
+        #expect(PronunciationLexicon.spoken(for: "Weasleys'", entries: both) == "wizzles'")
+        // Without the explicit entry it is still the singular entry plus s'.
+        #expect(PronunciationLexicon.spoken(for: "Weasleys\u{2019}", entries: weasley) == "wee zlees\u{2019}")
+        // A bare apostrophe after a word that does not end in "s" is not a suffix.
+        #expect(PronunciationLexicon.spoken(for: "Weasley'", entries: weasley) == nil)
     }
 
     @Test func substitutionSpeaksTheSuffixedForms() {
