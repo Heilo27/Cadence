@@ -20,4 +20,4 @@ The book remembers one place, and it is wherever the reader last was: the word b
 - AC2: Play starts from that place. After scrolling, Play starts at the word now at the top of the page, even if narration had been paused somewhere else before the scroll. Tapping a word still starts from that word.
 - AC3: The place is in its own chapter. A place in a later chapter reopens on that chapter, at that word; changing chapter opens the new chapter at its start.
 - AC4: There is one stored place. Narration and reading by sight share it, so there is no separate "scroll position" that can disagree with where Play would start. While narration is playing, the spoken word owns the place and scrolling does not change it.
-- AC5: A tap that moves nothing never changes the place: showing or hiding the bars, or a paused narration waiting to resume, is left as it was.
+- AC5: A tap that moves nothing never changes the place: showing the bars, hiding them with a tap off the text, or a paused narration waiting to resume, is left as it was. (A tap on text that hides the bars does move playback to that paragraph, RDR-1 AC3, and the place follows it.)

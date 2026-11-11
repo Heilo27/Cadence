@@ -102,6 +102,10 @@ private struct ReaderContentView: View {
                         chrome.scrollPhaseChanged(from: old, to: new, now: .now)
                     }
                 )
+                // One reader per chapter: every piece of its state (scroll position, measured frames,
+                // the last reported word) belongs to that chapter, so none of it can leak into the next.
+                // The id sits here, on the owner of the state, not on the scroll view inside it.
+                .id(chapter.id)
                 // Fires only for taps outside a paragraph (margins, gaps); a paragraph's own tap
                 // goes to `onTapWord`. Both end in `handleTap`, so one rule decides.
                 .onTapGesture { handleTap(word: nil) }

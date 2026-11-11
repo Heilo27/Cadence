@@ -55,6 +55,62 @@ final class ReaderPositionUITests: XCTestCase {
         while Date() < end, app.buttons["Next chapter"].isHittable { usleep(200_000) }
     }
 
+    /// Taps Next/Previous (the bars must be up) until the bar label reads chapter `target`.
+    private func walkToChapter(_ target: Int) throws {
+        var reached = false
+        for _ in 0..<12 {
+            let current = try XCTUnwrap(chapterNumber, "no chapter label\n\(app.debugDescription)")
+            if current == target { reached = true; break }
+            app.buttons[current < target ? "Next chapter" : "Previous chapter"].tap()
+            let end = Date().addingTimeInterval(20)
+            while Date() < end, chapterNumber == nil || chapterNumber == current { usleep(200_000) }
+            XCTAssertNotEqual(chapterNumber, current, "chapter did not change\n\(app.debugDescription)")
+        }
+        XCTAssertTrue(reached, "could not reach chapter \(target)")
+    }
+
+    /// Brings the bars up if they have faded: a tap on the page only reveals them.
+    private func revealBars() {
+        if !app.buttons["Next chapter"].isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        let end = Date().addingTimeInterval(10)
+        while Date() < end, !app.buttons["Next chapter"].isHittable { usleep(200_000) }
+    }
+
+    /// OC-019-U9 · Given chapter 3 left deep in the text and restored on a relaunch, when the reader goes to
+    /// Previous and then Next back into chapter 3, then the chapter opens at its first line with the badge at w0,
+    /// not at the end of the chapter carried over from the last visit.
+    /// Red if: the old chapter's scroll position survives the chapter swap (badge says w0, the page shows the end,
+    /// shifted sideways).
+    func testReenteringAChapterOpensAtItsStart() throws {
+        try openFirstBook(settle: false)
+        try walkToChapter(3)
+        sleep(2)
+        waitForBarsToFade()
+        for _ in 0..<40 { app.swipeUp(velocity: .fast) }   // deep into the chapter: the place that gets restored
+        sleep(2)
+
+        app.terminate()
+        app.launch()
+        try openFirstBook()
+        XCTAssertEqual(chapterLabelOnOpen, "Chapter 3 of 12", "reopened on a different chapter")
+        XCTAssertGreaterThan(try XCTUnwrap(wordIndex, "badge: \(badgeLabel)"), 1000, "fixture is not deep in the chapter")
+
+        revealBars()
+        try walkToChapter(2)
+        revealBars()
+        try walkToChapter(3)
+        sleep(2)
+        XCTAssertEqual(wordIndex, 0, "badge: \(badgeLabel)")
+        // Chapter 3 of the sample book opens with the heading "Chapter 1" and then this title line, which sits
+        // below the top inset at the page margin. Anywhere else, the old chapter's offset came along.
+        let title = app.staticTexts["Defying Dumbledore"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10), "the chapter's first lines are not on screen\n\(app.debugDescription)")
+        XCTAssertEqual(title.frame.minY, 139, accuracy: 20, "chapter did not open at its first line")
+        XCTAssertEqual(title.frame.minX, 24, accuracy: 4, "the page is shifted sideways")
+    }
+
     /// OC-019-U1 · Given silent reading scrolled well into the chapter and the app killed, when the book
     /// is reopened, then the same paragraph is at the top, within one line, and the saved word is the
     /// scrolled-to word (not the chapter start).
@@ -64,16 +120,7 @@ final class ReaderPositionUITests: XCTestCase {
         // Chapters 1 and 2 of the sample book are a title page and a contents list; read on in chapter 3,
         // which also covers a place in a later chapter coming back on that chapter.
         // The simulator keeps the last run's place, so walk to chapter 3 from wherever the book opens.
-        var reached = false
-        for _ in 0..<12 {
-            let current = try XCTUnwrap(chapterNumber, "no chapter label\n\(app.debugDescription)")
-            if current == 3 { reached = true; break }
-            app.buttons[current < 3 ? "Next chapter" : "Previous chapter"].tap()
-            let end = Date().addingTimeInterval(20)
-            while Date() < end, chapterNumber == nil || chapterNumber == current { usleep(200_000) }
-            XCTAssertNotEqual(chapterNumber, current, "chapter did not change\n\(app.debugDescription)")
-        }
-        XCTAssertTrue(reached, "could not reach chapter 3")
+        try walkToChapter(3)
         sleep(2)
         waitForBarsToFade()
         for _ in 0..<3 { app.swipeUp() }

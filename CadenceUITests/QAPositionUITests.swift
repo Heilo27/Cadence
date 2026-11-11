@@ -259,20 +259,22 @@ final class QAPositionUITests: XCTestCase {
         try startInChapter3()
         sleep(2)
         waitForBarsToFade()
-        var last = -1
-        var rested = false
-        for _ in 0..<14 {
-            for _ in 0..<6 { app.swipeUp(velocity: .fast) }
-            sleep(1)
-            let now = try readWord()
-            if now == last { rested = true; break }
-            last = now
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()   // hide the bars again
-            waitForBarsToFade()
+        // Chapter 3 of the sample book is about 15,000 words (118 pages); a fast swipe moves about 130 words. Fling until
+        // the page's own scroll indicator reads 100%. No tap on the way: a tap on text with the bars up seeks playback.
+        let indicator = app.otherElements.matching(NSPredicate(format: "label BEGINSWITH %@", "Vertical scroll bar")).firstMatch
+        // A plain fast swipe is ~2.5 s of UI-test time per 130 words, too slow for 15,000 words, so each fling is a hard
+        // flick that coasts several pages.
+        executionTimeAllowance = 600
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+        let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
+        var atEnd = false
+        for _ in 0..<60 {
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: 3500, thenHoldForDuration: 0)
+            if (indicator.value as? String) == "100%" { atEnd = true; break }
         }
-        XCTAssertTrue(rested, "the saved word kept moving: end of chapter not reached")
+        XCTAssertTrue(atEnd, "end of chapter not reached")
         let before = try seenNow()
-        XCTAssertGreaterThan(before.word, 100, "not at the end of the chapter")
+        XCTAssertGreaterThan(before.word, 10_000, "not at the end of the chapter")
         assertSamePlace(try seenAfterReopen(), before)
     }
 

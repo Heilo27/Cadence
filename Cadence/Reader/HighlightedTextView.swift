@@ -62,8 +62,6 @@ struct HighlightedTextView: View {
                 .coordinateSpace(.named(Self.contentSpace))
             }
             .scrollPosition($scrollPosition)
-            // A fresh scroll view per chapter: it opens at the top, with no frames carried over from the last.
-            .id(chapter.id)
             .onScrollGeometryChange(for: ScrollPlaceTracker.Offset.self) { geometry in
                 ScrollPlaceTracker.Offset(y: geometry.contentOffset.y, insetTop: geometry.contentInsets.top)
             } action: { _, offset in
@@ -75,7 +73,7 @@ struct HighlightedTextView: View {
                 if new == .idle, place.userMovedPage { scheduleReport() }
                 onScrollPhaseChange?(old, new)
             }
-            .task(id: chapter.id) { await restorePlace() }
+            .task { await restorePlace() }
             .background(settings.theme.background.ignoresSafeArea())
             .onChange(of: highlightedTokenIndex) { _, newValue in
                 guard settings.autoScroll, newValue >= 0, newValue != lastReportedWord,
@@ -120,14 +118,35 @@ struct HighlightedTextView: View {
               para.id != paragraphs.first(where: { !$0.tokens.isEmpty })?.id || word != para.firstID
         else { return }      // the first word is the top of the chapter, where a new scroll view already is
         let fraction = ScrollPlace.fraction(ofWord: word, text: para.text, tokens: para.tokens)
-        scrollPosition.scrollTo(id: para.id, anchor: .top)
+        // First land on the paragraph. A long jump lands on an estimate (the paragraphs above it are not
+        // laid out yet), and the paragraph's measured frame is not to be trusted until the page has
+        // stopped moving: the lazy stack leaves a stale frame on every paragraph it has laid out and
+        // moved on from. So ask again by id until two asks in a row land the page at the same place.
+        var landed: CGFloat?
+        var steady = 0
+        for _ in 0..<40 {
+            scrollPosition.scrollTo(id: para.id, anchor: .top)
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled else { return }
+            guard let probe = place.probeY(chapter: chapter.id) else { continue }
+            if let landed, abs(probe - landed) < 1 { steady += 1 } else { steady = 0 }
+            landed = probe
+            if steady >= 2 { break }
+        }
+        // Once settled the stored position is cleared: left in place, SwiftUI re-applies it whenever the
+        // scroll view's safe area changes (the status bar hiding with the bars), yanking the page back.
+        var aim = RestoreAim()
         for _ in 0..<10 {
             try? await Task.sleep(for: .milliseconds(60))
             guard !Task.isCancelled else { return }
-            guard let error = place.offsetError(chapter: chapter.id, paragraph: para.id, fraction: fraction) else { continue }
-            if abs(error) < 1 { return }
-            scrollPosition.scrollTo(y: place.offsetY(chapter: chapter.id) + error)
+            guard let error = place.offsetError(chapter: chapter.id, paragraph: para.id, fraction: fraction),
+                  let probe = place.probeY(chapter: chapter.id) else { continue }
+            if abs(error) < 1 { scrollPosition = ScrollPosition(); return }
+            scrollPosition.scrollTo(y: aim.next(probe: probe, error: error))
         }
+        // Not settled: the page is where it can get to (the end of a chapter cannot scroll far enough
+        // to put its last words at the top), so it is left there and the stored ask is dropped.
+        scrollPosition = ScrollPosition()
         Log.reader.error("restore did not settle on word \(word) in chapter \(chapter.id)")
     }
 
@@ -289,6 +308,22 @@ enum AttributedTextBuilder {
     }
 }
 
+/// Where to ask the scroll view to go on each pass of a restore. Each pass measures how far the
+/// saved word still is from the top of the page (`error`) and asks for a position that much further.
+/// Only the first pass reads the measured page; every later pass adds its error to the last ask.
+/// Re-aiming from each fresh measurement instead left the restore about 1.3 lines high (TASK-019).
+struct RestoreAim {
+    private var request: CGFloat?
+
+    /// The next position to ask for. `probe` is the measured top of the page; `error` is the
+    /// signed distance from it to the saved word.
+    mutating func next(probe: CGFloat, error: CGFloat) -> CGFloat {
+        let r = (request ?? probe) + error
+        request = r
+        return r
+    }
+}
+
 /// Where the page is, in content coordinates: paragraph frames and the scroll offset, as measured by
 /// the views. Turns the top of the page into a word (to save) and a saved word into how far the page
 /// is from where it should be (to restore). Holds measurements only; the word <-> fraction rule is `ScrollPlace`.
@@ -324,7 +359,7 @@ final class ScrollPlaceTracker {
     }
 
     /// Content y of the line the top word sits on: the top of the visible page, below any inset.
-    private func probeY(chapter id: UUID) -> CGFloat? {
+    func probeY(chapter id: UUID) -> CGFloat? {
         guard offsetChapter == id, let offset else { return nil }
         return offset.y + offset.insetTop
     }
@@ -345,9 +380,6 @@ final class ScrollPlaceTracker {
         let later = paragraphs.drop { $0.id <= para.id }.first { !$0.tokens.isEmpty }
         return later?.firstID ?? paragraphs.last { !$0.tokens.isEmpty }?.lastID
     }
-
-    /// The measured scroll offset of this chapter's scroll view; 0 before it has been measured.
-    func offsetY(chapter id: UUID) -> CGFloat { offsetChapter == id ? offset?.y ?? 0 : 0 }
 
     /// Points the saved word is below (positive) or above (negative) the probe line; nil until both
     /// the paragraph and the offset have been measured for this chapter.
