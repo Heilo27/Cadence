@@ -12,6 +12,7 @@ The top bar and the playback bar get out of the way while reading and come back 
 - AC5: With VoiceOver running the bars never fade, so every control stays reachable. A tap on text then only moves playback; it never hides the bars.
 - AC6: The status bar follows the bars.
 - AC7: A playback error is shown in the playback bar, so when one appears (or a different one replaces it) the bars come up and stay up. They stay until the error clears or the reader dismisses it by tapping the page to hide the bars; after either, the 3 seconds start again. Dismissing does not clear the error: the next tap that shows the bars shows it again, and the bars fade after 3 seconds as usual.
+- AC8: Debug builds show a small diagnostic badge under the top bar (the voice in use and the current word). It is shown and hidden with the bars, with the same fade, so it never sits over the text once the bars have gone, and while hidden it takes no touches. Release builds do not contain it. The voice it names is the one actually speaking: "HD (Pocket)" while the HD voice is, otherwise the Apple voice (name, quality, neural voices installed), followed by "· HD fell back" once HD has failed in this session.
 
 ## RDR-2 Reading position
 The book remembers one place, and it is wherever the reader last was: the word being spoken, or the word at the top of the page when they read by sight. Whichever happened last wins.

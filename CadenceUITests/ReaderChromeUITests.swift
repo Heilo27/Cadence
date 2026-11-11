@@ -46,8 +46,8 @@ final class ReaderChromeUITests: XCTestCase {
     /// OC-015-U2 · AC3 · tap on text with bars hidden reveals and does not seek; tap while shown hides.
     func testTapRevealsWithoutSeekingThenHides() throws {
         try openFirstBook()
+        let before = badge   // the badge goes with the bars, so read it while they are up (first open)
         XCTAssertTrue(waitShown(false, 8))
-        let before = badge
         pageCenterTap()
         XCTAssertTrue(waitShown(true, 2), "tap on hidden bars did not reveal them")
         XCTAssertEqual(badge, before, "a reveal tap moved playback")
@@ -68,7 +68,7 @@ final class ReaderChromeUITests: XCTestCase {
     /// The highlighted word index shown in the dev badge ("... · w123").
     private var wordIndex: Int? {
         guard let tail = badge.components(separatedBy: " w").last else { return nil }
-        return Int(tail)
+        return Int(tail.replacingOccurrences(of: ",", with: ""))   // the badge groups thousands: "w1,492"
     }
 
     /// OC-015-U4 (advisory; the model tests are the gate) · AC2/AC3 · a tap straight after a fling
@@ -86,20 +86,44 @@ final class ReaderChromeUITests: XCTestCase {
     func testTapStraightAfterAFlingNeverMovesPlayback() throws {
         try openFirstBook()
         app.buttons["Play"].firstMatch.tap()
-        // Narration must be running for the seek signal to mean anything; wait for the highlight to move.
-        let start = wordIndex ?? 0
+        // The badge goes with the bars, so it can only be read while they are up. Narration must be
+        // running for the seek signal to mean anything: reveal the bars (a reveal tap never seeks, that is
+        // the rule under test) and read until the highlight has moved.
+        let start = revealedWordIndex() ?? 0
+        var before = start
+        var beforeAt = Date()
         let moveEnd = Date().addingTimeInterval(40)
-        while Date() < moveEnd, (wordIndex ?? start) == start { usleep(250_000) }
-        try XCTSkipIf((wordIndex ?? start) == start,
+        while Date() < moveEnd, before == start {
+            usleep(500_000)
+            if let word = revealedWordIndex() { before = word; beforeAt = Date() }
+        }
+        try XCTSkipIf(before == start,
                       "narration never advanced the highlight on this simulator; seek signal unavailable (advisory test)")
         XCTAssertTrue(waitShown(false, 12), "bars did not fade while narrating")
         for _ in 0..<3 { app.swipeUp(velocity: .fast) }   // far from the narrated word, so a seek is unmistakable
-        let before = try XCTUnwrap(wordIndex)             // read just before the tap: only ~1 s of narration lies between
-        pageCenterTap()
-        sleep(1)
+        pageCenterTap()                                    // reveals the bars; the badge is readable again
+        XCTAssertTrue(waitShown(true, 2), "tap on hidden bars did not reveal them")
         let after = try XCTUnwrap(wordIndex)
-        // Narration alone moves a handful of words in ~2 s; a seek jumps a screen or more (200+ measured).
-        XCTAssertLessThan(abs(after - before), 25, "a tap right after the fling moved playback (\(before) -> \(after))")
+        // The last reading was taken while the bars were up, so narration has run on since (fade wait +
+        // flings + tap, measured ~10-15 s) instead of ~1 s as when the badge stayed on screen. Allow it
+        // the time elapsed; a seek jumps a screen or more (200+ measured) on top of that.
+        let elapsed = Date().timeIntervalSince(beforeAt)
+        let narrationAllowance = Int(elapsed * Self.narrationWordsPerSecondCeiling)
+        XCTAssertLessThan(abs(after - before), 25 + narrationAllowance,
+                          "a tap right after the fling moved playback (\(before) -> \(after) in \(Int(elapsed)) s)")
+    }
+
+    /// More words per second than narration reaches at the default rate; the fixed 25 above it covers
+    /// the unmeasured edges (a sentence boundary, a paragraph pause).
+    private static let narrationWordsPerSecondCeiling = 4.0
+
+    /// Reveals the bars if they are hidden (a tap on the page; never a seek) and reads the badge's word index.
+    private func revealedWordIndex() -> Int? {
+        if !shown {
+            pageCenterTap()
+            guard waitShown(true, 2) else { return nil }
+        }
+        return wordIndex
     }
 
     /// OC-015-U5 · AC1/AC4 · using a bar keeps it up past the 3 s mark; hidden bars take no touches.

@@ -90,13 +90,16 @@ final class ReadingSession {
     var naturalReadingAvailable: Bool { enricher.isModelAvailable }
 
 
-    /// Live voice diagnostic for the DEBUG badge: the resolved voice name +
-    /// quality, plus how many neural voices are installed. Tells us at a glance
-    /// whether the premium voice is actually being used.
+    /// Live voice diagnostic for the DEBUG badge: the engine actually speaking. "HD (Pocket)" while HD
+    /// is; otherwise the Apple voice's resolved name + quality and how many neural voices are installed,
+    /// marked "· HD fell back" once HD failed this session. Tells us at a glance which voice we are
+    /// hearing, and whether the premium voice is actually being used.
     var activeEngineName: String {
+        if hdEngine != nil, currentEngine === hdEngine { return "HD (Pocket)" }
         let info = AppleSpeechEngine.voiceInfo(for: voiceGender)
         let neural = AppleSpeechEngine.installedNeuralVoiceCount
-        return "\(info?.name ?? "?") · \(info?.qualityLabel ?? "none") · \(neural) neural"
+        let apple = "\(info?.name ?? "?") · \(info?.qualityLabel ?? "none") · \(neural) neural"
+        return hdFellBack ? "\(apple) · HD fell back" : apple
     }
 
     // MARK: HD Voice (default engine, Apple until the model is installed)

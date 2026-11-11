@@ -125,6 +125,7 @@ private struct ReaderContentView: View {
                         .background(.black.opacity(0.6), in: Capsule())
                         .foregroundStyle(.white)
                         .padding(.top, 4)
+                        .modifier(ShownWithBars(isShown: chrome.isShown))
                     #endif
                     Spacer()
                     fading(PlaybackBar(session: session, onDialogPresentedChange: { barDialogPresented = $0 }))
@@ -173,9 +174,7 @@ private struct ReaderContentView: View {
     /// hidden. A touch on it counts as using it, which keeps it up.
     private func fading(_ bar: some View) -> some View {
         bar
-            .opacity(chrome.isShown ? 1 : 0)
-            .allowsHitTesting(chrome.isShown)
-            .accessibilityHidden(!chrome.isShown)
+            .modifier(ShownWithBars(isShown: chrome.isShown))
             .simultaneousGesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { _ in chrome.barTouched(now: .now) }
@@ -203,5 +202,19 @@ private struct ReaderContentView: View {
         .padding(.horizontal).padding(.vertical, 10)
         .background(.regularMaterial)
         .foregroundStyle(settings.theme.ink)
+    }
+}
+
+/// How anything that belongs to the bars is shown: it fades by opacity (the animation comes from the
+/// `withAnimation(fade)` that flips the chrome state), stays in the layout so nothing shifts, and takes
+/// no touches or accessibility focus while hidden. The bars and the DEBUG badge share this one rule.
+private struct ShownWithBars: ViewModifier {
+    let isShown: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(isShown ? 1 : 0)
+            .allowsHitTesting(isShown)
+            .accessibilityHidden(!isShown)
     }
 }

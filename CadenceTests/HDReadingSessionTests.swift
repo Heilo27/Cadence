@@ -182,4 +182,44 @@ struct HDReadingSessionTests {
         #expect(env.session.playbackPhase == .preparingVoice)
         await env.tearDown()
     }
+
+    // TASK-020: the DEBUG badge named the Apple voice ("Karen (Premium)") even while HD was speaking,
+    // which read as "HD is not working". It must name the engine actually in use.
+    // Red if activeEngineName goes back to reporting only AppleSpeechEngine.voiceInfo.
+    @Test func theBadgeNamesTheEngineActuallySpeaking() async throws {
+        let output = InterruptionOutput()
+        let env = try Env(installModels: true, enabled: true, hdEngineFactory: { store in
+            PocketSpeechEngine(synthesizer: FluidPocketSynthesizer(directory: store.rootDirectory),
+                               aligner: nil, output: output)
+        })
+        try await env.loadAndPickBigChapter()
+        let appleName = env.session.activeEngineName
+        #expect(!appleName.contains("HD"), "before HD is used the badge shows the Apple voice: \(appleName)")
+
+        env.session.play()
+        #expect(env.session.playbackPhase == .preparingVoice)     // HD was chosen
+        #expect(env.session.activeEngineName == "HD (Pocket)")
+
+        let deadline = ContinuousClock.now + .seconds(60)
+        while env.session.hdNotice == nil, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+        #expect(env.session.hdNotice != nil, "HD never reported a failure")
+        let fellBack = env.session.activeEngineName
+        #expect(fellBack.contains("HD fell back"), "after HD failed the badge must say so: \(fellBack)")
+        #expect(!fellBack.contains("HD (Pocket)"), "Apple is speaking now: \(fellBack)")
+        #expect(fellBack.contains(appleName), "the Apple voice is still named: \(fellBack)")
+        env.session.stopAudio()
+        await env.tearDown()
+    }
+
+    // The Apple path is unchanged: with HD switched off the badge is the Apple voice info and never says HD.
+    @Test func theBadgeStaysTheAppleVoiceWhileAppleSpeaks() async throws {
+        let env = try Env(installModels: true, enabled: false)
+        try await env.loadAndPickBigChapter()
+        env.session.play()
+        #expect(env.session.playbackPhase == .synthesizing)
+        #expect(!env.session.activeEngineName.contains("HD"))
+        #expect(env.session.activeEngineName.contains("neural"))
+        env.session.stopAudio()
+        await env.tearDown()
+    }
 }
