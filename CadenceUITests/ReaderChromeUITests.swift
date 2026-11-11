@@ -1,8 +1,9 @@
 import XCTest
 
 /// TASK-015 blind QA (Worf): the reader chrome as the reader touches it (RDR-1), driven through
-/// real touches on a simulator. A hidden bar is `accessibilityHidden`, so the Play button exists
-/// in the hierarchy exactly when the bars are shown (VoiceOver off).
+/// real touches on a simulator. A hidden bar fades by opacity, takes no touches (`allowsHitTesting`)
+/// and is `accessibilityHidden`; under XCUITest it can still resolve in the hierarchy, so "shown"
+/// below means `exists && isHittable`, never `exists` alone.
 final class ReaderChromeUITests: XCTestCase {
     private var app: XCUIApplication!
     private var play: XCUIElement { app.buttons["Next chapter"] }  // label-stable bar control (Play flips to Pause)
