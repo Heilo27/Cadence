@@ -5,20 +5,33 @@ import FluidAudio
 /// Owns the HD Voice model files on disk: download, install check, delete.
 ///
 /// Files live in Application Support/HDVoice and are excluded from iCloud/device
-/// backup (they are re-downloadable and about 400 MB). Nothing here runs unless
-/// the user taps Download, and the network is only open for the duration of
-/// `download()`: `ModelHub.offlineMode` is turned off for that call and back on
-/// afterwards, so a missing file at synthesis time fails (and falls back) instead
-/// of silently downloading in the background.
+/// backup (they are re-downloadable and about 400 MB). Downloads start only from
+/// `HDVoiceAutoDownloader` (HD on, model missing, Wi-Fi) or the user's Download
+/// button, and the network is only open for the duration of `download()`:
+/// `ModelHub.offlineMode` is turned off for that call and back on afterwards, so a
+/// missing file at synthesis time fails (and falls back) instead of silently
+/// downloading mid-read.
+///
+/// One instance (`shared`) serves the app, so a download that finishes while a
+/// book is open is seen by that reader and by the settings sheet alike.
 @MainActor
 @Observable
-final class HDVoiceModelStore {
+final class HDVoiceModelStore: HDModelDownloading {
+
+    static let shared = HDVoiceModelStore()
 
     enum State: Equatable {
         case notInstalled
         case downloading(fraction: Double)
         case installed
+        /// The cause only. The "Download failed:" lead-in is added once, by `failureMessage`.
         case failed(String)
+
+        /// What the UI shows for a failed download: the one place the lead-in is written.
+        var failureMessage: String? {
+            if case .failed(let cause) = self { return "Download failed: \(cause)" }
+            return nil
+        }
     }
 
     private(set) var state: State = .notInstalled
@@ -97,6 +110,14 @@ final class HDVoiceModelStore {
         downloadTask?.cancel()
     }
 
+    /// Cancels the download and waits for it to wind down. Cancelling is a pause, not a loss:
+    /// `ModelHub` keeps the partial files and resumes them on the next `startDownload()`.
+    func pauseDownload() async {
+        guard let task = downloadTask else { return }
+        task.cancel()
+        await task.value
+    }
+
     func download() async {
         guard !isDownloading else { return }
         state = .downloading(fraction: 0)
@@ -128,7 +149,13 @@ final class HDVoiceModelStore {
         } catch is CancellationError {
             state = Self.hasAllFiles(in: root) ? .installed : .notInstalled
         } catch {
-            state = .failed("Download failed: \(error.localizedDescription)")
+            // A cancelled transfer can surface as a URL error rather than `CancellationError`;
+            // either way it is a pause or a user cancel, not a failure to show.
+            if Task.isCancelled {
+                state = Self.hasAllFiles(in: root) ? .installed : .notInstalled
+                return
+            }
+            state = .failed(error.localizedDescription)
         }
     }
 

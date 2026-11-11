@@ -456,7 +456,7 @@ struct QAReaderTests {
         let book: Book
         let epub: URL
         let savedKeys: [String: Any?]
-        static let keys = ["defaultSpeechRate", "defaultVoiceGender", "preferHDVoice"]
+        static let keys = ["defaultSpeechRate", "defaultVoiceGender"]
 
         init(progress: ReadingProgress?) throws {
             savedKeys = Dictionary(uniqueKeysWithValues: Self.keys.map { ($0, UserDefaults.standard.object(forKey: $0)) })
@@ -485,20 +485,16 @@ struct QAReaderTests {
     @Test func libraryDefaultsApplyToNewBooksAndNeverOverwriteExistingOnes() throws {
         UserDefaults.standard.set(1.75, forKey: "defaultSpeechRate")
         UserDefaults.standard.set("male", forKey: "defaultVoiceGender")
-        UserDefaults.standard.set(false, forKey: "preferHDVoice")
         let fresh = try Env(progress: nil)
         let library = LibraryStore()
         let s1 = ReadingSession(book: fresh.book, context: fresh.context, library: library)
         #expect(s1.speechRate == 1.75)
         #expect(s1.voiceGender == .male)
-        #expect(s1.usesHDVoice == false)
 
-        UserDefaults.standard.set(true, forKey: "preferHDVoice")
-        let opened = try Env(progress: ReadingProgress(speechRate: 0.5, voiceGender: "female", usesHDVoice: false))
+        let opened = try Env(progress: ReadingProgress(speechRate: 0.5, voiceGender: "female"))
         let s2 = ReadingSession(book: opened.book, context: opened.context, library: LibraryStore())
         #expect(s2.speechRate == 0.5)
         #expect(s2.voiceGender == .female)
-        #expect(s2.usesHDVoice == false)
     }
 
     /// Red if: a saved word index past the chapter end survives load (the chapter would be skipped),

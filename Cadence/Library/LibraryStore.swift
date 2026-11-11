@@ -14,9 +14,6 @@ final class LibraryStore {
     var defaultSpeechRate: Double {
         didSet { UserDefaults.standard.set(defaultSpeechRate, forKey: "defaultSpeechRate") }
     }
-    var preferHDVoice: Bool {
-        didSet { UserDefaults.standard.set(preferHDVoice, forKey: "preferHDVoice") }
-    }
     /// App-wide light/dark appearance for the library and chrome.
     var appearance: AppAppearance {
         didSet { UserDefaults.standard.set(appearance.rawValue, forKey: "appearance") }
@@ -46,8 +43,7 @@ final class LibraryStore {
         appearance = AppAppearance(rawValue: d.string(forKey: "appearance") ?? "") ?? .system
         defaultVoiceGender = d.string(forKey: "defaultVoiceGender") ?? "female"
         defaultSpeechRate = d.object(forKey: "defaultSpeechRate") as? Double ?? 1.0
-        // HD (neural) voice is the whole point of the app — default it ON. Falls
-        // back to Apple automatically if the model can't run on this device.
-        preferHDVoice = (d.object(forKey: "preferHDVoice") as? Bool) ?? true
+        // HD Voice is not a library default: there is one switch for it, `HDVoiceSettings.isEnabled`
+        // (default ON). A `preferHDVoice` value stored by an earlier build is simply never read.
     }
 }

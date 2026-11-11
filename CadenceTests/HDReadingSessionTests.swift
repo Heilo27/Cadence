@@ -12,7 +12,8 @@ import SwiftData
 struct HDReadingSessionTests {
 
     nonisolated static let keys = [HDVoiceSettings.enabledKey, HDVoiceSettings.attemptDepthKey,
-                               HDVoiceSettings.autoDisabledReasonKey, HDVoiceSettings.lastFailureKey]
+                               HDVoiceSettings.autoDisabledReasonKey, HDVoiceSettings.lastFailureKey,
+                               HDVoiceSettings.cellularDownloadKey, HDVoiceSettings.autoDownloadPausedKey]
 
     @MainActor final class Env {
         let container: ModelContainer
@@ -38,7 +39,21 @@ struct HDReadingSessionTests {
             return true
         }
 
+        /// The file layout `HDVoiceModelStore` accepts as installed, with 1-byte stand-ins.
+        static func writeFakeModels(into root: URL) throws {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try Data().write(to: root.appendingPathComponent(fakeMarker))
+            let lang = HDVoiceModelStore.languageRoot(in: root)
+            for m in HDVoiceModelStore.requiredModels {
+                try FileManager.default.createDirectory(at: lang.appendingPathComponent(m), withIntermediateDirectories: true)
+            }
+            let bin = lang.appendingPathComponent(ModelNames.PocketTTS.constantsBinDir)
+            try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+            for v in HDVoiceSettings.allowedVoices { try Data([1]).write(to: bin.appendingPathComponent("\(v).safetensors")) }
+        }
+
         init(installModels: Bool, enabled: Bool?, notificationCenter: NotificationCenter = .default,
+             hdStore: HDVoiceModelStore = .shared,
              hdEngineFactory: ((HDVoiceModelStore) -> PocketSpeechEngine)? = nil) throws {
             saved = Dictionary(uniqueKeysWithValues: HDReadingSessionTests.keys.map { ($0, UserDefaults.standard.object(forKey: $0)) })
             for k in HDReadingSessionTests.keys { UserDefaults.standard.removeObject(forKey: k) }
@@ -52,16 +67,8 @@ struct HDReadingSessionTests {
                 // provably ours; anything else is real and is never touched.
                 if Self.isLeftoverFake(root) { try FileManager.default.removeItem(at: root) }
                 try #require(!FileManager.default.fileExists(atPath: root.path), "real HD models present; refusing to touch them")
-                // Marker first, so a crash at any later point still leaves a wipeable directory.
-                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-                try Data().write(to: root.appendingPathComponent(Self.fakeMarker))
-                let lang = HDVoiceModelStore.languageRoot(in: root)
-                for m in HDVoiceModelStore.requiredModels {
-                    try FileManager.default.createDirectory(at: lang.appendingPathComponent(m), withIntermediateDirectories: true)
-                }
-                let bin = lang.appendingPathComponent(ModelNames.PocketTTS.constantsBinDir)
-                try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
-                for v in HDVoiceSettings.allowedVoices { try Data([1]).write(to: bin.appendingPathComponent("\(v).safetensors")) }
+                // Marker first (inside writeFakeModels), so a crash at any later point still leaves a wipeable directory.
+                try Self.writeFakeModels(into: root)
                 created = root
             }
             fakeModelsRoot = created
@@ -82,7 +89,8 @@ struct HDReadingSessionTests {
             let book = Book(title: "HD Test", author: "QA", storedFilename: name)
             context.insert(book)
             session = ReadingSession(book: book, context: context, library: library,
-                                     notificationCenter: notificationCenter, hdEngineFactory: hdEngineFactory)
+                                     notificationCenter: notificationCenter, hdStore: hdStore,
+                                     hdEngineFactory: hdEngineFactory)
         }
 
         func loadAndPickBigChapter() async throws {
@@ -104,9 +112,9 @@ struct HDReadingSessionTests {
         }
     }
 
-    // Req 1: OC-HD-DEFAULT-OFF. Red if shouldUseHD stops checking hdSettings.isEnabled.
+    // Req 1: an explicit OFF stays on Apple. Red if shouldUseHD stops checking hdSettings.isEnabled.
     @Test func settingOffNeverLeavesTheAppleEngineEvenWithModelsInstalled() async throws {
-        let env = try Env(installModels: true, enabled: nil)      // fresh defaults, models present
+        let env = try Env(installModels: true, enabled: false)    // explicit off, models present
         try await env.loadAndPickBigChapter()
         #expect(env.session.hdVoiceEnabled == false)
         env.session.play()

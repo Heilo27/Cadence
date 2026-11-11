@@ -91,6 +91,10 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     var onFinishChapter: (() -> Void)?
     var onFailure: ((String) -> Void)?
     var onDidBeginAudio: (() -> Void)?
+    /// Fired when a sentence finishes and another follows in this chapter, with the token the
+    /// next sentence starts at. The reader uses it to hand over to the HD voice on a sentence
+    /// boundary. Not fired for the last sentence (`onFinishChapter` covers that) or while paused.
+    var onSentenceFinished: ((_ nextTokenIndex: Int) -> Void)?
     private var didBegin = false
 
     var isAvailable: Bool { true }
@@ -430,7 +434,11 @@ extension AppleSpeechEngine: AVSpeechSynthesizerDelegate {
             if !self.paused {
                 self.fillBuffer(upTo: self.lookAhead, run: self.runID)
             }
-            if ctx?.isLast == true { self.onFinishChapter?() }
+            if ctx?.isLast == true {
+                self.onFinishChapter?()
+            } else if ctx?.endsSentence == true, !self.paused, self.spokenCount < self.sentences.count {
+                self.onSentenceFinished?(self.sentences[self.spokenCount].firstTokenIndex)
+            }
         }
     }
 

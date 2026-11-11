@@ -223,7 +223,7 @@ struct BookImporterTests {
     // MARK: Library Settings defaults reach a new book (W5)
 
     @Test func newlyImportedBookStartsFromTheLibrarySettingsDefaults() async throws {
-        let keys = ["defaultSpeechRate", "defaultVoiceGender", "preferHDVoice"]
+        let keys = ["defaultSpeechRate", "defaultVoiceGender"]
         let saved = keys.map { ($0, UserDefaults.standard.object(forKey: $0)) }
         defer { for (k, v) in saved { if let v { UserDefaults.standard.set(v, forKey: k) } else { UserDefaults.standard.removeObject(forKey: k) } } }
 
@@ -236,12 +236,10 @@ struct BookImporterTests {
         let library = LibraryStore()
         library.defaultSpeechRate = 1.5
         library.defaultVoiceGender = "male"
-        library.preferHDVoice = false
         let session = ReadingSession(book: book, context: box.context, library: library)
 
         #expect(session.speechRate == 1.5)
         #expect(session.voiceGender == .male)
-        #expect(session.usesHDVoice == false)
     }
 
     // MARK: Picker and Info.plist (W6)
