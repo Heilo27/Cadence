@@ -199,6 +199,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
             // Nothing to say. Report it asynchronously like the HD engine does, so the
             // caller never sees `onFinishChapter` re-enter `speak` (a run of empty
             // chapters would otherwise recurse), and a `stop()` right after cancels it.
+            keepAlive.end()
             let emptyRun = runID
             Task { @MainActor [weak self] in
                 guard let self, self.runID == emptyRun else { return }

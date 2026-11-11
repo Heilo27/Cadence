@@ -34,7 +34,10 @@ final class SilentEngineBackend: NarrationKeepAliveBackend {
             silence = buffer
         }
         guard let silence else { return }
-        // `stop()` discards what the player had scheduled, so schedule afresh on every start.
+        // `stop()` discards what the player had scheduled, but a configuration-change restart
+        // reaches here with the engine stopped and the player still holding its old loop. Stop
+        // the player first so the buffer is scheduled once, not stacked on top of the old one.
+        player.stop()
         player.scheduleBuffer(silence, at: nil, options: .loops, completionHandler: nil)
         engine.prepare()
         try engine.start()
@@ -82,8 +85,11 @@ final class NarrationKeepAlive {
         }
     }
 
-    deinit {
+    // Isolated so it can stop the backend: a keep-alive dropped while wanted must not leave the
+    // silent engine running (and the process held awake) with nothing left to end it.
+    isolated deinit {
         if let observer { center.removeObserver(observer) }
+        backend.stop()
     }
 
     /// Narration started or resumed. Idempotent: a call while already running changes nothing.

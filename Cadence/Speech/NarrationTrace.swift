@@ -26,6 +26,13 @@ final class NarrationTrace {
         url = dir?.appendingPathComponent("narration-trace.log")
     }
 
+    /// An error as the trace may hold it: type, domain and code, never its text (which can carry
+    /// book text or file names). The one place that decides what an error looks like in the log.
+    nonisolated static func describe(_ error: Error) -> String {
+        let ns = error as NSError
+        return "\(type(of: error)) \(ns.domain)#\(ns.code)"
+    }
+
     func record(_ event: String) {
         Log.speech.notice("trace: \(event, privacy: .public)")
         guard let url, let data = "\(formatter.string(from: Date())) \(event)\n".data(using: .utf8) else { return }

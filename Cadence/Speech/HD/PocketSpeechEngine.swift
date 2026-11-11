@@ -89,7 +89,7 @@ final class PocketSpeechEngine: SpeechEngine {
         self.sampleRate = synthesizer.sampleRate
         output.onError = { [weak self] reason in
             guard let self else { return }
-            self.fail(run: self.runID, reason: reason)
+            self.fail(run: self.runID, reason: reason, trace: "audio output error")
         }
     }
 
@@ -183,7 +183,7 @@ final class PocketSpeechEngine: SpeechEngine {
         } catch is CancellationError {
             return
         } catch {
-            fail(run: run, reason: "HD Voice: \(error)")
+            fail(run: run, reason: "HD Voice: \(error)", trace: NarrationTrace.describe(error))
         }
     }
 
@@ -324,7 +324,7 @@ final class PocketSpeechEngine: SpeechEngine {
                 lastPlayed = played
                 lastProgress = .now
             } else if ContinuousClock.now - lastProgress > .seconds(config.stallLimit) {
-                fail(run: run, reason: "HD Voice: playback stalled.")
+                fail(run: run, reason: "HD Voice: playback stalled.", trace: "playback stalled")
                 return
             }
         }
@@ -341,12 +341,13 @@ final class PocketSpeechEngine: SpeechEngine {
         onFinishChapter?()
     }
 
-    /// Reports failure at most once per run, after tearing the run down.
-    private func fail(run: Int, reason: String) {
+    /// Reports failure at most once per run, after tearing the run down. `reason` goes to the
+    /// user and the OS log; the trace gets only `trace` (an error type/code, never error text).
+    private func fail(run: Int, reason: String, trace: String) {
         guard run == runID, !failed, isSpeaking else { return }
         failed = true
         Log.speech.error("HD.fail: \(reason, privacy: .public)")
-        NarrationTrace.shared.record("hd fail: \(reason)")
+        NarrationTrace.shared.record("hd fail: \(trace)")
         teardown()
         onFailure?(reason)
     }

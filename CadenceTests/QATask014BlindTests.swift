@@ -371,17 +371,14 @@ struct QATask014AppleEngineWiringTests {
 
     // FINDING QA-014-m1 (Minor). speak()'s comment says the keep-alive also ends "below if there is
     // nothing to speak", but the empty-sentences path returns without ending it. Desired behavior is
-    // asserted inside withKnownIssue: this stays green while the defect exists and goes red (telling
-    // you to delete the wrapper) once it is fixed.
+    // asserted directly now that the defect is fixed.
     @Test func speakingNothingAfterSpeakingShouldReleaseTheKeepAlive() throws {
         let (engine, backend) = qaEngine()
         try #require(AppleSpeechEngine.resolveVoice(for: .female) != nil)
         qaSpeak(engine)
         #expect(backend.isRunning)
         qaSpeak(engine, text: "")
-        withKnownIssue("QA-014-m1: empty-sentences path in speak() never calls keepAlive.end()") {
-            #expect(!backend.isRunning, "nothing is playing, so nothing should hold the process awake")
-        }
+        #expect(!backend.isRunning, "nothing is playing, so nothing should hold the process awake")
         engine.stop()
     }
 
