@@ -32,6 +32,9 @@ Narration pauses between sentences, not inside them. One rule decides this for t
 ## NAR-5 Lock screen
 - AC1: Play and Pause work from the lock screen and from AirPods. Play resumes a paused read where it stopped.
 - AC2: At the end of the book the lock screen controls clear.
+- AC3: Narration keeps going with the screen locked or the app in the background, for as long as the book plays, on both voices. It does not depend on the narration pass (the prosody bake, its background tasks, or the "prepare narration" setting): with the pass off, idle or finished, the voice speaks on. The system voice renders its speech outside the app, so while it speaks the app holds its own silent audio output open to stay classed as an audio app.
+- AC4: Pausing (lock screen, AirPods, in the reader) releases that output, so the app can suspend as usual; Play takes it again. It is also released at the end of the book and when narration is stopped. Moving to another chapter while playing does not drop it.
+- AC5: Diagnosis aid: the app keeps a small narration trace (event names and counters, no book text) in Application Support, `narration-trace.log`, capped at 64 KB. It records background/foreground changes, queue state, pause/resume/stop and when the keep-alive starts and stops, so a lock-screen stop can be read off the device.
 
 ## NAR-6 Spoken forms
 How a written word is said, without changing what is shown. The word on screen stays as written, and the highlight stays on it.

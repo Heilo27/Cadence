@@ -8,7 +8,7 @@ Moved from CLAUDE.md (token audit 2026-10-11).
 - Test: same with `test` against a booted sim id. 753 tests in 89 suites green with 9 pinned known issues (the `QAEPUBAdversarialTests` pins; 2026-11-01, fix/polish-core, single launch, `-parallel-testing-enabled NO`; Swift Testing summary line). XCTest reports `Executed 0 tests` because the suite is Swift Testing.
 
 ## Architecture (key seams)
-- `SpeechEngine` protocol → `AppleSpeechEngine` (default, word-boundary highlight via `willSpeakRangeOfSpeechString`) + `PocketSpeechEngine` (opt-in HD, default OFF; see HD Voice). Reader talks only to the protocol.
+- `SpeechEngine` protocol → `PocketSpeechEngine` (HD, the default engine, with Apple fallback and a crash sentinel; see HD Voice) + `AppleSpeechEngine` (the fallback, word-boundary highlight via `willSpeakRangeOfSpeechString`). Reader talks only to the protocol.
 - `ProsodyEnricher` → on-device Foundation Models call, gated by `ProsodyGuard` (pure, exhaustively tested). **Guardrail: the model may only insert allowed SSML markup; every word must be preserved or the enrichment is discarded and the original is spoken.** This is safety-critical — never weaken it without adding tests.
 - `ReadingSession` owns position + presentation + autosave (throttled per spoken word, immediate on page turns/pauses).
 - EPUB stack is dependency-free: `ZipArchive` (Compression framework) → `EPUBParser` → `XMLScan`/`HTMLText` → `Tokenizer`.
@@ -21,7 +21,7 @@ Moved from CLAUDE.md (token audit 2026-10-11).
 - **Enrichment:** `ProsodyEnricher.enrichSentence` — one Foundation Model call per sentence, `<speak>`-wrapped SSML, verified by `ProsodyGuard` (unchanged safety core). On failure/disable, speaks plain `<speak>`-wrapped text.
 - **Persistence:** `ProsodyStore` (actor) caches verified SSML per book at `<App Support>/Cadence/Prosody/<bookID>-v<promptVersion>.json`, keyed by SHA256 of sentence text. A completed pass survives relaunch and never recomputes — the "buffer once, keep forever" half.
 - **Default ON** when `enricher.isModelAvailable` (iOS 26+ Foundation Models). Sim/unsupported → passthrough, instant plain playback.
-- The Kokoro engine and its bundled models were removed. FluidAudio is back only as the pinned runtime for the opt-in Pocket TTS HD engine (see HD Voice). Apple `AVSpeechSynthesizer` (premium neural voice when installed) is the default and only engine unless the user opts in.
+- The Kokoro engine and its bundled models were removed. FluidAudio is back only as the pinned runtime for the Pocket TTS HD engine (see HD Voice). Apple `AVSpeechSynthesizer` (premium neural voice when installed) is the fallback engine; HD is the default (see HD Voice).
 
 ## One tokenization: highlight drift fix (2026-11-01, TASK-011)
 - **Bug:** `Tokenizer.tokenize` (`.byWords`, `.localized`) gives different results on a short fragment than on the whole chapter (whitespace tokens around `?`, `I'm` and `R.A.B.` splitting). The chunker, `SSMLOffsetMap`, `DialogueSplitter` and `PronunciationLexicon` each re-tokenized their own fragment, so counts disagreed with `chapter.words` and the highlight slid off the spoken word. Measured on the 7 real books: 186 of 304 chapters drifted.
@@ -159,7 +159,7 @@ Moved from CLAUDE.md (token audit 2026-10-11).
 - **iOS 27 has NO public developer TTS API.** SpeechAnalyzer/SpeechTranscriber are speech-to-TEXT. The "new 3B model" is recognition/Siri, not synthesis. Third-party synthesis = `AVSpeechSynthesizer` only.
 - **The plan: Apple premium neural voice + prosody.** Apple's enhanced/premium neural voices (Siri read-aloud quality) ARE usable by third-party apps via AVSpeechSynthesisVoice — but are NOT installed by default (100MB+, user downloads via Settings → Accessibility → Spoken Content → Voices). `AppleSpeechEngine.resolveVoice` already prefers premium>enhanced>default. The reader settings now show the live voice quality and prompt to download a neural voice when only a compact one is present (`AppleSpeechEngine.voiceInfo` / `hasNeuralVoiceInstalled`). Prosody enrichment (SSML, just-ahead/background) layers cadence on top — still opt-in, never blocks playback.
 
-## HD Voice (experimental, opt-in, default OFF): Kyutai Pocket TTS
+## HD Voice (default engine, Apple fallback, crash sentinel): Kyutai Pocket TTS
 - **What:** an optional second engine, `PocketSpeechEngine` (`Cadence/Speech/HD/`), running Kyutai Pocket TTS (CC-BY-4.0) through the FluidAudio Core ML pipeline (Apache-2.0). fp16 weights, `.gpu` placement, `.avoidNeuralEngine` (the Neural Engine produced fp16 artifacts). Audio plays through `AVAudioEngine` (`AVAudioEngineHDOutput`); highlight follows frames actually played, so it stays correct at any rate.
 - **Off switch:** Reading settings > "HD Voice (experimental)" (`hd.pocket.enabled`, default false). With it off, nothing in `Speech/HD/` runs and playback is the Apple path unchanged. Turning it on does nothing until the ~400 MB models are downloaded (`HDVoiceModelStore`, App Support/HDVoice, excluded from backup). "Delete downloaded voice" removes them.
 - **Pin:** FluidAudio is pinned `exactVersion 0.18.0` in `project.yml` (same package family as the retired Kokoro engine). A bump is a deliberate, re-verified change.

@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import UIKit
 
 /// Streaming, prosody-aware speech backend built on `AVSpeechSynthesizer`.
 ///
@@ -118,10 +119,43 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     }
     var sessionControl = SessionControl.system
 
+    /// Keeps the app's audio I/O alive while narration plays, so iOS does not suspend the
+    /// app (and with it the `didFinish` refill below) with the screen locked. See the type's
+    /// doc comment. A seam for tests; production uses the silent-engine default.
+    var keepAlive = NarrationKeepAlive()
+
+    // Removed from `deinit`, which is nonisolated (same pattern as `AudioSessionEventMonitor`).
+    nonisolated(unsafe) private var lifecycleObservers: [NSObjectProtocol] = []
+
     override init() {
         super.init()
         synth.delegate = self
         activateAudioSession()
+        traceAppLifecycle()
+    }
+
+    deinit {
+        for observer in lifecycleObservers { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    /// Foreground/background transitions next to the queue state, so a locked-phone run's
+    /// trace shows whether the app was suspended while the queue drained.
+    private func traceAppLifecycle() {
+        for name in [UIApplication.didEnterBackgroundNotification, UIApplication.willEnterForegroundNotification] {
+            lifecycleObservers.append(NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    NarrationTrace.shared.record("app \(name.rawValue) \(self.queueState)")
+                }
+            })
+        }
+    }
+
+    /// One-line queue snapshot for the trace: no text, counters only.
+    private var queueState: String {
+        "spoken=\(spokenCount) produced=\(produceCursor)/\(sentences.count) queued=\(contexts.count) "
+            + "synthSpeaking=\(synth.isSpeaking) paused=\(paused) keepAlive=\(keepAlive.isWanted)"
     }
 
     /// Take the shared audio session. Called before every `speak` and `resume`, because
@@ -135,7 +169,10 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
 
     func speak(text: String, tokens: [WordToken], from startTokenIndex: Int,
                rate: Double, gender: VoiceGender) {
-        stop()
+        // Not `stop()`: chapter-to-chapter and seek restarts must not drop the keep-alive, or a
+        // locked phone has a window to suspend in. It ends in `stop()`, `pause()` and
+        // `deactivateAudioSession()`, and below if there is nothing to speak.
+        resetQueue()
         activateAudioSession()
         didBegin = false
         currentGender = gender
@@ -145,6 +182,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
         Log.speech.notice("\(Self.installedVoicesSummary(), privacy: .public)")
         guard let picked = Self.resolveVoice(for: gender) else {
             Log.speech.error("AppleSpeech: no voice for \(gender.rawValue, privacy: .public)")
+            keepAlive.end()
             onFailure?("No system voice available for \(gender.displayName).")
             return
         }
@@ -171,6 +209,8 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
         produceCursor = 0
         runID += 1
         let myRun = runID
+        keepAlive.begin()
+        NarrationTrace.shared.record("speak sentences=\(sentences.count) fromToken=\(startTokenIndex)")
         Log.speech.notice("AppleSpeech.stream — \(self.sentences.count) sentences from token \(startTokenIndex), rate=\(rate)")
 
         fillBuffer(upTo: lookAhead, run: myRun)
@@ -192,6 +232,8 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
         guard !isProducing, !paused else { return }
         isProducing = true
         defer { isProducing = false }
+        let before = produceCursor
+        defer { if produceCursor != before { NarrationTrace.shared.record("fill +\(produceCursor - before) \(queueState)") } }
         while run == runID, !paused, produceCursor < sentences.count,
               (produceCursor - spokenCount) < depth {
             let index = produceCursor
@@ -262,15 +304,26 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     func pause() {
         paused = true                          // stop the producer refilling the queue
         synth.pauseSpeaking(at: .immediate)    // halt current audio now
+        keepAlive.end()                        // paused: let the app suspend
+        NarrationTrace.shared.record("pause \(queueState)")
     }
     func resume() {
         paused = false
         activateAudioSession()
+        keepAlive.begin()
+        NarrationTrace.shared.record("resume \(queueState)")
         synth.continueSpeaking()
         // Top the buffer back up in case it drained while paused.
         fillBuffer(upTo: lookAhead, run: runID)
     }
     func stop() {
+        resetQueue()
+        keepAlive.end()
+        NarrationTrace.shared.record("stop")
+    }
+
+    /// Drops everything queued and invalidates in-flight producers, leaving the keep-alive as is.
+    private func resetQueue() {
         runID += 1                       // invalidate any in-flight producer
         paused = false
         sentences = []
@@ -282,6 +335,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
     }
 
     func deactivateAudioSession() {
+        keepAlive.end()
         do { try sessionControl.deactivate() }
         catch { Log.speech.error("AppleSpeech: audio session deactivation failed: \(error.localizedDescription, privacy: .public)") }
     }
@@ -369,6 +423,7 @@ extension AppleSpeechEngine: AVSpeechSynthesizerDelegate {
         Task { @MainActor in
             let ctx = self.contexts.removeValue(forKey: key)
             if ctx?.endsSentence ?? true { self.spokenCount += 1 }
+            NarrationTrace.shared.record("didFinish \(self.queueState)")
             // Don't refill the buffer while paused — otherwise a queued utterance
             // finishing mid-pause would enqueue more and playback rolls on.
             if !self.paused {
