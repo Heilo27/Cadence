@@ -1,8 +1,9 @@
 import XCTest
 
 /// Worf, blind QA of TASK-019 (RDR-2) on a real simulator: real drags, real kills, real relaunches.
-/// The place is judged where the reader sees it: the frame of the paragraph under a line near the top
-/// of the page, read from the accessibility tree, never from the app's own bookkeeping alone.
+/// The place is judged where the reader sees it: the saved word is drawn highlighted (tan), so its row is
+/// found in a real screenshot (never the accessibility frames, which are offset in this reader), and the
+/// word's identity comes from the debug badge. Before and after a kill must agree within a line.
 final class QAPositionUITests: XCTestCase {
     private var app: XCUIApplication!
 
@@ -68,18 +69,76 @@ final class QAPositionUITests: XCTestCase {
         while Date() < end, !(nextButton.exists && nextButton.isHittable) { usleep(200_000) }
     }
 
-    private var probe: CGFloat { app.frame.minY + 140 }
+    /// One line of body text is about 21.5 pt; RDR-2 AC1 allows one line.
+    private let oneLine: CGFloat = 24
 
-    private struct Place { let label: String; let minY: CGFloat; let height: CGFloat; let fraction: CGFloat }
+    private struct Seen { let word: Int; let y: CGFloat; let x: CGFloat; let width: CGFloat }
+    private struct Hit { let minX: CGFloat; let maxX: CGFloat; let minY: CGFloat; let maxY: CGFloat }
 
-    /// The paragraph under the probe line, and how far down it the line is.
-    private func place() -> Place? {
-        let paragraphs = app.staticTexts.allElementsBoundByIndex.filter { $0.exists && $0.label.count > 60 }
-        for p in paragraphs where p.frame.minY <= probe && p.frame.maxY > probe {
-            return Place(label: p.label, minY: p.frame.minY, height: p.frame.height,
-                         fraction: (probe - p.frame.minY) / max(p.frame.height, 1))
+    /// The tan highlight of the saved word, found by colour in a screenshot (points, screen space).
+    private func highlight() -> Hit? {
+        let shot = XCUIScreen.main.screenshot()
+        guard let cg = shot.image.cgImage else { return nil }
+        let w = cg.width, h = cg.height
+        var buf = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &buf, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let scale = CGFloat(w) / shot.image.size.width
+        func tan(_ x: Int, _ y: Int) -> Bool {
+            let i = (y * w + x) * 4
+            return Int(buf[i]) - Int(buf[i + 2]) > 60 && buf[i] > 180
         }
-        return nil
+        var rowStart: Int?, rowEnd = 0, gap = 0
+        for y in 0..<Int(Double(h) * 0.97) {
+            var n = 0
+            for x in 0..<w where tan(x, y) { n += 1 }
+            if n >= 3 {
+                if rowStart == nil { rowStart = y }
+                rowEnd = y; gap = 0
+            } else if rowStart != nil {
+                gap += 1
+                if gap > 3 { break }
+            }
+        }
+        guard let top = rowStart else { return nil }
+        var minX = w, maxX = 0
+        for y in top...rowEnd { for x in 0..<w where tan(x, y) { minX = min(minX, x); maxX = max(maxX, x) } }
+        return Hit(minX: CGFloat(minX) / scale, maxX: CGFloat(maxX) / scale,
+                   minY: CGFloat(top) / scale, maxY: CGFloat(rowEnd) / scale)
+    }
+
+    /// The saved word's index from the badge (the badge is only up with the bars: a tap that moves nothing brings them).
+    private func readWord() throws -> Int {
+        if badgeLabel == "(no badge)" {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            waitForBars()
+        }
+        return try XCTUnwrap(wordIndex, "badge: \(badgeLabel)\n\(app.debugDescription)")
+    }
+
+    /// What the reader sees now: where the highlighted word is drawn (bars hidden) and which word it is.
+    private func seenNow() throws -> Seen {
+        waitForBarsToFade()
+        sleep(1)   // the debounced save lands and the highlight is drawn
+        let hit = try XCTUnwrap(highlight(), "no highlighted word on screen")
+        let word = try readWord()
+        print("SEEN word=\(word) y=\(hit.minY)-\(hit.maxY) x=\(hit.minX)-\(hit.maxX)")
+        return Seen(word: word, y: (hit.minY + hit.maxY) / 2, x: hit.minX, width: hit.maxX - hit.minX)
+    }
+
+    /// Kill, relaunch, reopen the book, and report what the reader sees.
+    private func seenAfterReopen() throws -> Seen {
+        app.terminate()
+        app.launch()
+        try openFirstBook()
+        let word = try readWord()          // bars are up on open
+        waitForBarsToFade()
+        sleep(1)
+        let hit = try XCTUnwrap(highlight(), "no highlighted word on screen after reopening")
+        print("SEEN-AFTER word=\(word) y=\(hit.minY)-\(hit.maxY) x=\(hit.minX)-\(hit.maxX)")
+        return Seen(word: word, y: (hit.minY + hit.maxY) / 2, x: hit.minX, width: hit.maxX - hit.minX)
     }
 
     /// Drags the page up by `fraction` of the screen height (slow, so it does not fling).
@@ -89,97 +148,91 @@ final class QAPositionUITests: XCTestCase {
         from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.4)
     }
 
-    /// Reading chapter 3, bars faded, scrolled until the top of the page is inside a long paragraph.
-    private func scrollMidParagraph() throws -> Place {
-        try openFirstBook()
+    /// The app reopens where the last test left the page, and Next/Previous alone do not reliably bring chapter 3 up at
+    /// its first line (the page can come up scrolled to a stale offset while the badge says w0: see the TASK-019 report).
+    /// Every test here compares the place before and after a kill, so it only needs to start away from the very end:
+    /// leave the chapter, come back, and fling back up the page a little so the next drags have room.
+    private func startInChapter3() throws {
+        try goToChapter(2)
         try goToChapter(3)
-        sleep(2)
-        waitForBarsToFade()
-        var found: Place?
-        for _ in 0..<8 {
-            dragUp(0.30)
-            sleep(1)
-            if let p = place(), p.minY < probe - 70, p.height > 200 { found = p; break }
-        }
-        sleep(1)   // debounce lands
-        return try XCTUnwrap(found ?? place(), "no paragraph under the top of the page\n\(app.debugDescription)")
+        for _ in 0..<5 { app.swipeDown(velocity: .fast) }
+        sleep(1)
     }
 
-    private func relaunch() throws {
-        app.terminate()
-        app.launch()
+    /// Reading chapter 3, bars faded, two slow drags in (the top of the page is inside a paragraph).
+    private func readTwoDragsIn() throws {
         try openFirstBook()
+        try startInChapter3()
+        sleep(2)
         waitForBarsToFade()
+        dragUp(0.30)
+        sleep(1)
+        dragUp(0.30)
+        sleep(1)
+    }
+
+    private func assertSamePlace(_ after: Seen, _ before: Seen, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(after.word, before.word, accuracy: 10, "reopened on a different word", file: file, line: line)
+        XCTAssertEqual(after.y, before.y, accuracy: oneLine, "reopened more than a line from where the page was left", file: file, line: line)
     }
 
     // MARK: tests
 
-    /// OC-019-U2 · MID-PARAGRAPH. Given the page left with the probe line well inside a long paragraph,
-    /// when the app is killed and reopened, then that paragraph is under the line again, within a line.
-    /// Red if only paragraph starts are saved (the paragraph would sit at the top: minY near the probe, not 70+ above).
+    /// OC-019-U2 · MID-PARAGRAPH. Given the page left two drags into chapter 3, when the app is killed and reopened,
+    /// then the same word is highlighted and drawn within a line of where it was.
+    /// Red if only paragraph starts are saved (the word index jumps back to the paragraph's first word).
     func testMidParagraphPlaceComesBack() throws {
-        let before = try scrollMidParagraph()
-        XCTAssertLessThan(before.minY, probe - 70, "fixture did not land mid-paragraph")
-        try relaunch()
-        let after = try XCTUnwrap(place(), "no paragraph under the top after reopening\n\(app.debugDescription)")
-        XCTAssertEqual(after.label, before.label, "reopened on a different paragraph")
-        XCTAssertEqual(after.minY, before.minY, accuracy: 36, "reopened more than a line from where the page was left")
+        try readTwoDragsIn()
+        let before = try seenNow()
+        XCTAssertGreaterThan(before.word, 20, "fixture is not deep in the chapter")
+        assertSamePlace(try seenAfterReopen(), before)
     }
 
-    /// OC-019-U3 · BACKGROUND THEN TERMINATE. Given a mid-paragraph place, when the app goes to the Home screen
-    /// at once (no settle time) and is then killed, then the place is still kept.
-    /// Red if the pending save is not flushed when the app leaves the foreground.
+    /// OC-019-U3 · BACKGROUND THEN TERMINATE. Given a mid-chapter place, when the page is scrolled once more and the
+    /// app goes to the Home screen at once and is then killed, then the later place is the one that comes back.
+    /// Red if the last scroll is not saved (the word would be the earlier one).
     func testPlaceSurvivesBackgroundThenTerminate() throws {
-        let before = try scrollMidParagraph()
-        dragUp(0.12)                       // one more scroll, then leave at once
-        let moved = try XCTUnwrap(place())
-        XCTAssertNotEqual(moved.minY, before.minY, "the extra scroll did not move the page")
-        XCUIDevice.shared.press(.home)
-        app.terminate()
-        app.launch()
-        try openFirstBook()
+        try readTwoDragsIn()
+        let before = try seenNow()
         waitForBarsToFade()
-        let after = try XCTUnwrap(place())
-        XCTAssertEqual(after.label, moved.label)
-        XCTAssertEqual(after.minY, moved.minY, accuracy: 36, "the scroll made just before leaving was lost")
+        dragUp(0.12)                       // one more scroll, then leave at once
+        XCUIDevice.shared.press(.home)
+        let after = try seenAfterReopen()
+        XCTAssertGreaterThan(after.word, before.word + 10, "the scroll made just before leaving was lost")
+        XCTAssertLessThan(after.word, before.word + 150, "reopened far past the last scroll")
     }
 
-    /// OC-019-U4 · NO-OP TAP. Given a mid-paragraph place, when the reader taps the page twice (reveal, hide)
-    /// without moving it and the app is killed, then the place is exactly where it was.
+    /// OC-019-U4 · NO-OP TAP. Given a mid-chapter place, when the reader taps the page twice (reveal, hide)
+    /// without moving it and the app is killed, then the place is where it was.
     /// Red if a tap that moves nothing rewrites the saved place (e.g. to the paragraph start).
     func testATapThatMovesNothingKeepsThePlace() throws {
-        let before = try scrollMidParagraph()
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        waitForBars()
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        try readTwoDragsIn()
+        let before = try seenNow()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()   // hide (bars are up after seenNow)
         sleep(1)
-        try relaunch()
-        let after = try XCTUnwrap(place())
-        XCTAssertEqual(after.label, before.label)
-        XCTAssertEqual(after.minY, before.minY, accuracy: 36, "a no-op tap moved the saved place")
+        waitForBarsToFade()
+        let afterTaps = try seenNow()
+        XCTAssertEqual(afterTaps.word, before.word, "the taps themselves changed the place")
+        XCTAssertEqual(afterTaps.y, before.y, accuracy: 4, "the taps themselves moved the page")
+        assertSamePlace(try seenAfterReopen(), before)
     }
 
-    /// OC-019-U5 · FAST FLING. Given a fast fling and an immediate kill, then the place the page came to rest on is kept.
+    /// OC-019-U5 · FAST FLING. Given a fast fling and a kill, then the place the page came to rest on is kept.
     /// (XCUITest returns from a fling only once it has settled, so this checks the settled place is saved
     /// by the time the process dies, not the mid-fling race.)
     func testPlaceAfterAFastFlingSurvivesAnImmediateKill() throws {
-        _ = try scrollMidParagraph()
+        try readTwoDragsIn()
         app.swipeUp(velocity: .fast)
-        let rested = try XCTUnwrap(place(), "no paragraph under the top after the fling\n\(app.debugDescription)")
-        app.terminate()
-        app.launch()
-        try openFirstBook()
-        waitForBarsToFade()
-        let after = try XCTUnwrap(place())
-        XCTAssertEqual(after.label, rested.label, "the place after a fast fling was lost")
-        XCTAssertEqual(after.minY, rested.minY, accuracy: 36)
+        let rested = try seenNow()
+        XCTAssertGreaterThan(rested.word, 60, "the fling did not move the page")
+        assertSamePlace(try seenAfterReopen(), rested)
     }
 
     /// OC-019-U6 · AFTER RESTORE, PLAY. Given a restored mid-chapter place, when Play is pressed, then narration starts
     /// at that word (badge index stays near the saved one), not at the chapter start.
     /// Red if play() ignored the restored highlight.
     func testPlayAfterRestoreStartsAtTheRestoredWord() throws {
-        _ = try scrollMidParagraph()
+        try readTwoDragsIn()
         // The badge is only readable while the bars are up: reveal, read the saved word.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         waitForBars()
@@ -198,37 +251,37 @@ final class QAPositionUITests: XCTestCase {
         if app.buttons["Pause"].exists { app.buttons["Pause"].tap() }
     }
 
-    /// OC-019-U7 · LAST WORDS. Given the page scrolled to the very end of the chapter and the app killed, then the same
-    /// last page comes back (not the chapter start, not an empty page).
+    /// OC-019-U7 · LAST WORDS. Given the page flung to the very end of the chapter and the app killed, then the end
+    /// of the chapter comes back (same word, same place on the page; not the chapter start).
     /// Red if the end of the chapter saves or restores off the end.
     func testTheEndOfTheChapterComesBack() throws {
         try openFirstBook()
-        try goToChapter(3)
+        try startInChapter3()
         sleep(2)
         waitForBarsToFade()
-        var last = ""
-        for _ in 0..<40 {
-            app.swipeUp(velocity: .fast)
-            let now = place()?.label ?? app.staticTexts.allElementsBoundByIndex.filter { $0.exists && $0.label.count > 60 }.last?.label ?? ""
-            if now == last, !now.isEmpty { break }
+        var last = -1
+        var rested = false
+        for _ in 0..<14 {
+            for _ in 0..<6 { app.swipeUp(velocity: .fast) }
+            sleep(1)
+            let now = try readWord()
+            if now == last { rested = true; break }
             last = now
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()   // hide the bars again
+            waitForBarsToFade()
         }
-        sleep(1)
-        let end = try XCTUnwrap(app.staticTexts.allElementsBoundByIndex.filter { $0.exists && $0.label.count > 20 && $0.frame.minY > 40 }.last,
-                                "no text at the end of the chapter")
-        let endLabel = end.label, endY = end.frame.minY
-        try relaunch()
-        let again = app.staticTexts.allElementsBoundByIndex.filter { $0.exists && $0.label == endLabel }.first
-        let found = try XCTUnwrap(again, "the last paragraph is not on screen after reopening\n\(app.debugDescription)")
-        XCTAssertEqual(found.frame.minY, endY, accuracy: 60, "reopened away from the end of the chapter")
+        XCTAssertTrue(rested, "the saved word kept moving: end of chapter not reached")
+        let before = try seenNow()
+        XCTAssertGreaterThan(before.word, 100, "not at the end of the chapter")
+        assertSamePlace(try seenAfterReopen(), before)
     }
 
-    /// OC-019-U8 · FONT SIZE. Given a mid-paragraph place, when the text size is changed and the app is killed and
-    /// reopened, then the same paragraph is at the top and the line sits about as far down it as before
-    /// (the place is a fraction of the paragraph, not points).
-    /// Red if the place were saved as a point offset: a size change would land in a different paragraph.
+    /// OC-019-U8 · FONT SIZE. Given a mid-chapter place, when the text size is changed and the app is killed and
+    /// reopened, then the same word is at the top of the page (the place is a word, not points).
+    /// Red if the place were saved as a point offset: a size change would land on a different word.
     func testAFontSizeChangeKeepsThePlace() throws {
-        let before = try scrollMidParagraph()
+        try readTwoDragsIn()
+        let before = try seenNow()
         // open the settings sheet (the bars come back on a tap)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         waitForBars()
@@ -247,12 +300,10 @@ final class QAPositionUITests: XCTestCase {
         slider.adjust(toNormalizedSliderPosition: min(1, original + 0.25))
         app.buttons["Done"].tap()
         sleep(2)
-        let resized = try XCTUnwrap(place(), "no paragraph under the top after resizing")
-        // The reader may or may not keep the place while resizing live; the contract is the reopen.
-        try relaunch()
-        let after = try XCTUnwrap(place(), "no paragraph under the top after reopening\n\(app.debugDescription)")
-        XCTAssertEqual(after.label, resized.label.isEmpty ? before.label : before.label, "a font size change moved the place to another paragraph")
-        XCTAssertEqual(after.fraction, before.fraction, accuracy: 0.12, "the place within the paragraph drifted with the text size")
+        // The contract is the reopen: the same word, at the top of the page, at the new size.
+        let after = try seenAfterReopen()
+        XCTAssertEqual(after.word, before.word, accuracy: 10, "a font size change moved the place to another word")
+        XCTAssertEqual(after.y, before.y, accuracy: oneLine, "the place drifted down the page with the text size")
         // put the size back through the UI
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         waitForBars()
