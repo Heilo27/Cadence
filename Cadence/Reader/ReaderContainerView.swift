@@ -1,8 +1,9 @@
 import SwiftUI
 import SwiftData
 
-/// The reading experience for one book: the page, a tap-to-reveal top bar, the
-/// playback bar, and access to settings + chapters. Works as a pure reader when
+/// The reading experience for one book: the page, a top bar and playback bar that fade away on
+/// their own and return only on a tap (rules: ReaderChromeModel, FRD-reader RDR-1), and access to
+/// settings + chapters. Works as a pure reader when
 /// audio is untouched, and as an audiobook when the user hits play.
 struct ReaderContainerView: View {
     let book: Book
@@ -14,7 +15,7 @@ struct ReaderContainerView: View {
 
     @State private var session: ReadingSession?
     @State private var settings = ReaderSettings()
-    @State private var chromeVisible = true
+    @State private var chrome = ReaderChromeModel()
     @State private var showSettings = false
     @State private var showChapters = false
 
@@ -29,7 +30,7 @@ struct ReaderContainerView: View {
                 ReaderContentView(
                     session: session,
                     settings: settings,
-                    chromeVisible: $chromeVisible,
+                    chrome: chrome,
                     showSettings: $showSettings,
                     showChapters: $showChapters,
                     onDismiss: { session.stopAudio(); dismiss() }
@@ -49,7 +50,7 @@ struct ReaderContainerView: View {
                 Task { await s.prewarm() }
             }
         }
-        .statusBarHidden(!chromeVisible)
+        .statusBarHidden(!chrome.isShown)
         .preferredColorScheme(settings.theme.isDark ? .dark : .light)
         // The throttled save can lag up to a second behind the spoken word; the system may kill a
         // backgrounded app at any moment, so write the position as soon as we stop being active.
@@ -75,10 +76,14 @@ struct ReaderContainerView: View {
 private struct ReaderContentView: View {
     @Bindable var session: ReadingSession
     let settings: ReaderSettings
-    @Binding var chromeVisible: Bool
+    let chrome: ReaderChromeModel
     @Binding var showSettings: Bool
     @Binding var showChapters: Bool
     let onDismiss: () -> Void
+
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverRunning
+    /// The playback bar's speed or voice dialog is open.
+    @State private var barDialogPresented = false
 
     var body: some View {
         if session.isLoading {
@@ -91,15 +96,18 @@ private struct ReaderContentView: View {
                     chapter: chapter,
                     highlightedTokenIndex: session.highlightedTokenIndex,
                     settings: settings,
-                    onTapWord: { session.seekToWord($0) },
-                    onVisibleTopWord: { session.noteSilentScroll(toWord: $0) }
+                    onTapWord: { handleTap(word: $0) },
+                    onVisibleTopWord: { session.noteSilentScroll(toWord: $0) },
+                    onScrollPhaseChange: { old, new in
+                        chrome.scrollPhaseChanged(from: old, to: new, now: .now)
+                    }
                 )
-                .onTapGesture {
-                    withAnimation(.easeInOut(duration: 0.2)) { chromeVisible.toggle() }
-                }
+                // Fires only for taps outside a paragraph (margins, gaps); a paragraph's own tap
+                // goes to `onTapWord`. Both end in `handleTap`, so one rule decides.
+                .onTapGesture { handleTap(word: nil) }
 
                 VStack {
-                    if chromeVisible { topBar.transition(.move(edge: .top).combined(with: .opacity)) }
+                    fading(topBar)
                     if let notice = session.readOnlyNotice {
                         Label(notice, systemImage: "lock.fill")
                             .font(.footnote)
@@ -119,9 +127,27 @@ private struct ReaderContentView: View {
                         .padding(.top, 4)
                     #endif
                     Spacer()
-                    if chromeVisible { PlaybackBar(session: session)
-                        .transition(.move(edge: .bottom).combined(with: .opacity)) }
+                    fading(PlaybackBar(session: session, onDialogPresentedChange: { barDialogPresented = $0 }))
                 }
+            }
+            .onAppear { chrome.contentAppeared(now: .now) }
+            // One sleep until the deadline; re-armed (new token) by anything that keeps the bars up.
+            .task(id: chrome.idleToken) {
+                guard let deadline = chrome.idleDeadline else { return }
+                // Cancellation only means the countdown was re-armed or cleared: nothing to do.
+                do { try await ContinuousClock().sleep(until: deadline) } catch { return }
+                withAnimation(Self.fade) { chrome.idleElapsed(now: .now) }
+            }
+            // Sheets and the bar's dialogs hold the bars up the same way: one rule in the model.
+            .onChange(of: showSettings || showChapters || barDialogPresented, initial: true) { _, presented in
+                chrome.setSheetPresented(presented, now: .now)
+            }
+            // A playback error shows in the playback bar: bring the bars up and keep them up.
+            .onChange(of: session.playbackError, initial: true) { _, error in
+                withAnimation(Self.fade) { chrome.playbackErrorChanged(present: error != nil, now: .now) }
+            }
+            .onChange(of: voiceOverRunning, initial: true) { _, running in
+                chrome.setVoiceOverRunning(running, now: .now)
             }
             .sheet(isPresented: $showSettings) {
                 ReaderSettingsSheet(settings: settings, session: session)
@@ -132,6 +158,29 @@ private struct ReaderContentView: View {
                     .presentationDetents([.medium, .large])
             }
         }
+    }
+
+    private static let fade = Animation.easeInOut(duration: ReaderChromeModel.fadeDuration)
+
+    /// A tap on the page (`word` is the tapped paragraph's first word, nil off the text).
+    private func handleTap(word: Int?) {
+        var outcome = ReaderChromeModel.TapOutcome.ignored
+        withAnimation(Self.fade) { outcome = chrome.tap(onText: word != nil, now: .now) }
+        if outcome.seeks, let word { session.seekToWord(word) }
+    }
+
+    /// A bar fades by opacity, stays in the layout, and takes no touches or accessibility focus while
+    /// hidden. A touch on it counts as using it, which keeps it up.
+    private func fading(_ bar: some View) -> some View {
+        bar
+            .opacity(chrome.isShown ? 1 : 0)
+            .allowsHitTesting(chrome.isShown)
+            .accessibilityHidden(!chrome.isShown)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in chrome.barTouched(now: .now) }
+                    .onEnded { _ in chrome.barTouched(now: .now) }
+            )
     }
 
     private var topBar: some View {
