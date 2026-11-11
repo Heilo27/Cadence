@@ -79,8 +79,11 @@ final class ProsodyPassCoordinator {
 
     /// The label a book gets right now. The text is one decimal of a percent: a whole book is
     /// thousands of sentences, so whole percents sat at 0% for minutes and read as stuck.
+    /// A finished book, and one that left the queue unfinished (unreadable file, given up), have
+    /// none (NAR-7 AC7): nothing more will be done to either until the next launch, so "queued"
+    /// would be false for them.
     private func label(for bookID: UUID) -> PrepLabel? {
-        guard canPrepare else { return nil }
+        guard canPrepare, !doneBookIDs.contains(bookID.uuidString), !leftQueueUnfinished.contains(bookID) else { return nil }
         let p = progress[bookID] ?? 0
         guard p < 1.0 else { return nil }
         guard bakingBookID == bookID else { return PrepLabel(text: "Narration queued", active: false) }
@@ -232,6 +235,7 @@ final class ProsodyPassCoordinator {
         self.availability = availability
         self.sentenceSource = sentenceSource
         self.parse = parse
+        self.doneCache = Set(defaults.stringArray(forKey: Self.doneKey) ?? [])
     }
 
     /// Consecutive generation failures that abort the pass for this launch. A run of failures
@@ -255,10 +259,16 @@ final class ProsodyPassCoordinator {
 
     /// Persisted set of book ids fully baked at the current prompt version.
     private static var doneKey: String { "prosodyBaked.v\(ProsodyStore.promptVersion)" }
+    /// Kept in memory as well: every library label reads it on every baked sentence.
+    @ObservationIgnored private var doneCache: Set<String> = []
     private var doneBookIDs: Set<String> {
-        get { Set(defaults.stringArray(forKey: Self.doneKey) ?? []) }
-        set { defaults.set(Array(newValue), forKey: Self.doneKey) }
+        get { doneCache }
+        set { doneCache = newValue; defaults.set(Array(newValue), forKey: Self.doneKey) }
     }
+
+    /// Books the pass took off the queue without finishing them (the file would not open, or a
+    /// sentence kept failing): the library shows no label for them. Cleared when one is queued again.
+    @ObservationIgnored private var leftQueueUnfinished: Set<UUID> = []
 
     /// Books whose EPUB failed to open, each with the fingerprint of the file that failed, so a
     /// broken file is not re-opened every launch. Persisted; cleared per book when it opens.
@@ -330,6 +340,7 @@ final class ProsodyPassCoordinator {
             recency[entry.id] = max(recency[entry.id] ?? .distantPast, entry.recency)
             if !queue.contains(entry.id) {
                 queue.append(entry.id)
+                leftQueueUnfinished.remove(entry.id)
                 if progress[entry.id] == nil { progress[entry.id] = 0 }
             }
         }
@@ -437,6 +448,10 @@ final class ProsodyPassCoordinator {
         var done = doneBookIDs
         if done.remove(bookID.uuidString) != nil { doneBookIDs = done }
         if bakingBookID == bookID { cancelledBooks.insert(bookID) }
+        // Nothing of the book outlives it: its label object and its unreadable-file entry.
+        statuses[bookID] = nil
+        leftQueueUnfinished.remove(bookID)
+        if unreadableBooks[bookID.uuidString] != nil { unreadableBooks[bookID.uuidString] = nil }
         if let store = stores.removeValue(forKey: bookID) {
             await store.discard()
         } else {
@@ -472,7 +487,11 @@ final class ProsodyPassCoordinator {
             cancelledBooks.remove(bookID)
             // A book preempted by the reader or suspended stays queued; its baked sentences are
             // already in the store, so resuming it later skips them.
-            if finished { queue.removeAll { $0 == bookID } }
+            if finished {
+                queue.removeAll { $0 == bookID }
+                // Out of the queue without being done (unreadable, given up for this launch): no label.
+                if !isBaked(bookID) { leftQueueUnfinished.insert(bookID); refreshLabels() }
+            }
         }
         if queue.isEmpty || !isPreparationEnabled { onDrained?() }
     }
@@ -554,6 +573,9 @@ final class ProsodyPassCoordinator {
         // failures stops the pass, or when the pass ends. A suspension, switch-off, yield or
         // delete drops them: those interrupted the pass, the sentences did not fail it.
         var failedRun: [String] = []
+        // Sentences already counted in THIS pass. A sentence that occurs twice in a book and
+        // fails both times is one failed pass, not two (the cap is passes, not occurrences).
+        var countedThisPass: Set<String> = []
         var heatNoted = false
         let total = sentences.count
 
@@ -612,7 +634,7 @@ final class ProsodyPassCoordinator {
                         // Count the run before the pass stops. Otherwise a model that is down
                         // (or throttling the background) ends every pass on the same sentences,
                         // none of them is ever counted, and the book can never finish.
-                        failures -= await holdFailedPasses(&failedRun, store: store)
+                        failures -= await holdFailedPasses(&failedRun, counted: &countedThisPass, store: store)
                         await store.flush()
                         progress[bookID] = Double(completed - failures) / Double(total)
                         if isBackgrounded {
@@ -630,7 +652,7 @@ final class ProsodyPassCoordinator {
                     }
                 } else {
                     consecutiveFailures = 0
-                    failures -= await holdFailedPasses(&failedRun, store: store)
+                    failures -= await holdFailedPasses(&failedRun, counted: &countedThisPass, store: store)
                 }
                 try? await Task.sleep(for: throttle)   // don't cook the device
             }
@@ -647,7 +669,7 @@ final class ProsodyPassCoordinator {
         }
 
         if cancelledBooks.contains(bookID) { return true }
-        failures -= await holdFailedPasses(&failedRun, store: store)
+        failures -= await holdFailedPasses(&failedRun, counted: &countedThisPass, store: store)
         await store.flush()
         // A book is done when no sentence is left to retry. A sentence that failed fewer than
         // `maxFailedPasses` passes is left unmarked so the next pass retries it (baked ones are
@@ -665,13 +687,16 @@ final class ProsodyPassCoordinator {
     }
 
     /// Counts one failed pass against each sentence in the run, and stores as "speaks plain" any
-    /// that reached `maxFailedPasses`, so they stop holding their book unfinished. Returns how many
-    /// of the run's sentences that settled. Empties the run.
-    private func holdFailedPasses(_ run: inout [String], store: ProsodyStore) async -> Int {
+    /// that reached `maxFailedPasses`, so they stop holding their book unfinished. A sentence
+    /// already in `counted` (an earlier occurrence failed in this same pass) is not counted again.
+    /// Returns how many of the run's sentences that settled. Empties the run.
+    private func holdFailedPasses(_ run: inout [String], counted: inout Set<String>,
+                                  store: ProsodyStore) async -> Int {
         defer { run.removeAll() }
         var settled = 0
         let bySentence = Dictionary(grouping: run) { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         for (sentence, occurrences) in bySentence {
+            guard counted.insert(sentence).inserted else { continue }
             let count = await store.recordFailedPass(for: sentence)
             guard count >= Self.maxFailedPasses else { continue }
             Log.prosody.notice("prosody pass: a sentence failed \(count) passes; speaking it plain")

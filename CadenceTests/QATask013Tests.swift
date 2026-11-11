@@ -243,9 +243,7 @@ struct QATask013RetryCapTests {
         device.model.failing = [qa13Alpha]
         await device.runLaunch()
         let count = await ProsodyStore(bookID: device.bookID).failedPassCount(for: qa13Alpha)
-        withKnownIssue("QA13-D1: a sentence repeated in one book is counted once per occurrence-run, not once per pass") {
-            #expect(count == 1)
-        }
+        #expect(count == 1)
     }
 
     /// OC-NAR7-AC1 (interrupted passes count nothing). given the user switches preparation off
@@ -295,9 +293,7 @@ struct QATask013DoneTests {
         #expect(device.model.prompts.count == 2)
         #expect(!second.hasPendingWork)
         let label = second.status(for: device.bookID).label
-        withKnownIssue("QA13-D2: a book finished in an EARLIER launch is never seeded as progress 1.0, so its cell reads 'Narration queued' on every launch (pre-existing at 5fef114)") {
-            #expect(label == nil)
-        }
+        #expect(label == nil)
     }
 
     /// OC-NAR7-AC2 (done key versioned on promptVersion). given a done mark written under the
@@ -377,9 +373,7 @@ struct QATask013DoneTests {
         #expect(parses.count == 2)                      // and remembered again
 
         let label = again.status(for: book.id).label
-        withKnownIssue("QA13-D3: an unreadable book keeps the 'Narration queued' label although nothing will ever bake it") {
-            #expect(label == nil)
-        }
+        #expect(label == nil)
     }
 }
 
