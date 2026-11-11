@@ -16,6 +16,9 @@ private enum Behavior {
     case silent
     case empty
     case hang
+    /// The first sentence is delivered promptly, then every later request takes far longer than any
+    /// stall limit but returns before `synthTimeout`: the listener hears a gap, not a hung call.
+    case slowAfterFirst
 }
 
 private final class StubSynth: PocketSynthesizing, @unchecked Sendable {
@@ -25,6 +28,8 @@ private final class StubSynth: PocketSynthesizing, @unchecked Sendable {
     private var _texts: [String] = []
     var behavior: Behavior
     var prepareBehavior: Behavior = .good
+    /// How long `.slowAfterFirst` makes every request after the first take.
+    var slowDelay: Duration = .seconds(5)
 
     init(_ behavior: Behavior = .good) { self.behavior = behavior }
 
@@ -48,10 +53,11 @@ private final class StubSynth: PocketSynthesizing, @unchecked Sendable {
 
     func synthesize(text: String, voice: String) async throws -> [Float] {
         record(text: text, voice: voice)
+        if case .slowAfterFirst = behavior, texts.count > 1 { try await Task.sleep(for: slowDelay) }
         let words = max(1, text.split(whereSeparator: \.isWhitespace).count)
         let n = Int(0.3 * Double(words) * sampleRate)
         switch behavior {
-        case .good:
+        case .good, .slowAfterFirst:
             return (0..<n).map { i in i == 0 ? 0.5 : Float(sin(Double(i) * 0.05)) * 0.5 }
         case .throwing: throw Boom()
         case .nan:
@@ -374,6 +380,37 @@ struct PocketSpeechEngineTests {
         #expect(await waitUntil { !rec.failures.isEmpty })
         #expect(rec.failures == ["HD Voice: playback stalled."])
         #expect(rec.finished == 0)
+    }
+
+    // NAR-7 AC4: the listener is waiting on synthesis (everything queued has played, the producer
+    // delivers nothing). That is bounded by the 8 s stall limit, not by the 30 s synth timeout, so
+    // the engine fails and the session falls back to the Apple voice.
+    @Test func starvationFailsAtTheStallLimitNotTheSynthTimeout() async {
+        let synth = StubSynth(.slowAfterFirst), out = StubOutput()
+        var config = fastConfig()
+        config.stallLimit = 0.3
+        config.synthTimeout = 30                       // far above the stall limit
+        let (engine, rec) = makeEngine(synth, output: out, config: config)
+        let started = ContinuousClock.now
+        engine.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1, gender: .female)
+        #expect(await waitUntil(timeout: 3) { !rec.failures.isEmpty })
+        let elapsed = ContinuousClock.now - started
+        #expect(rec.failures.count == 1)
+        #expect((rec.failures.first ?? "").contains("HD Voice"))
+        #expect(elapsed < .seconds(2))
+        #expect(rec.finished == 0)
+    }
+
+    @Test func aSlowSentenceUnderTheStallLimitDoesNotFail() async {
+        let synth = StubSynth(.slowAfterFirst), out = StubOutput()
+        synth.slowDelay = .milliseconds(100)
+        var config = fastConfig()
+        config.stallLimit = 1.0
+        config.synthTimeout = 30
+        let (engine, rec) = makeEngine(synth, output: out, config: config)
+        engine.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1, gender: .female)
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(rec.failures.isEmpty)
     }
 
     @Test func stoppingBeforeFailureSuppressesIt() async {

@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import UIKit
 @testable import Cadence
 
 // MARK: - Helpers
@@ -415,6 +416,108 @@ struct HDVoiceSettingsTests {
         #expect(s.recoverFromCrashIfNeeded() == false)
         #expect(s.isEnabled == true)
         #expect(s.autoDisabledReason == nil)
+    }
+
+    // MARK: Crash sentinel vs. an OS kill in the background (NAR-7 AC8)
+
+    /// iOS ends a backgrounded app that is mid-synthesis: the marker says background, so HD stays on.
+    @Test func aDeathInTheBackgroundLeavesHDOn() {
+        let (d, cleanup) = freshDefaults(); defer { cleanup() }
+        let s = HDVoiceSettings(defaults: d)
+        s.isEnabled = true
+        s.setAppInBackground(true)
+        s.beginAttempt()                                   // killed inside a native call
+        let relaunch = HDVoiceSettings(defaults: d)
+        #expect(relaunch.recoverFromCrashIfNeeded() == true)   // still reported as a death in a native call
+        #expect(relaunch.isEnabled == true)
+        #expect(relaunch.autoDisabledReason == nil)
+        #expect(relaunch.attemptDepth == 0)
+        #expect(relaunch.ambiguousDeaths == 1)
+    }
+
+    /// A death with the app in the foreground cannot be an OS kill: it is a crash and disables HD at once.
+    @Test func aDeathInTheForegroundDisablesHD() {
+        let (d, cleanup) = freshDefaults(); defer { cleanup() }
+        let s = HDVoiceSettings(defaults: d)
+        s.isEnabled = true
+        s.setAppInBackground(false)
+        s.beginAttempt()
+        let relaunch = HDVoiceSettings(defaults: d)
+        #expect(relaunch.recoverFromCrashIfNeeded() == true)
+        #expect(relaunch.isEnabled == false)
+        #expect((relaunch.autoDisabledReason ?? "").contains("quit unexpectedly"))
+        #expect(relaunch.ambiguousDeaths == 0)
+    }
+
+    /// A genuine crash in the background repeats on every attempt, so the second one in a row disables HD.
+    @Test func twoBackgroundDeathsInARowDisableHD() {
+        let (d, cleanup) = freshDefaults(); defer { cleanup() }
+        let s = HDVoiceSettings(defaults: d)
+        s.isEnabled = true
+        for launch in 1...2 {
+            let run = HDVoiceSettings(defaults: d)
+            run.setAppInBackground(true)
+            run.beginAttempt()
+            let relaunch = HDVoiceSettings(defaults: d)
+            #expect(relaunch.recoverFromCrashIfNeeded() == true)
+            #expect(relaunch.isEnabled == (launch == 1))
+        }
+        let after = HDVoiceSettings(defaults: d)
+        #expect(after.isEnabled == false)
+        #expect((after.autoDisabledReason ?? "").contains("twice in a row"))
+        #expect(after.ambiguousDeaths == 0)
+        // and the off is explicit, so it outlasts the ON default
+        #expect(d.object(forKey: HDVoiceSettings.enabledKey) as? Bool == false)
+    }
+
+    /// Background synthesis that completes proves the earlier death was not a deterministic crash.
+    @Test func aHealthyBackgroundSynthesisBetweenDeathsResetsTheCount() {
+        let (d, cleanup) = freshDefaults(); defer { cleanup() }
+        let s = HDVoiceSettings(defaults: d)
+        s.isEnabled = true
+        s.setAppInBackground(true); s.beginAttempt()
+        HDVoiceSettings(defaults: d).recoverFromCrashIfNeeded()
+        #expect(s.ambiguousDeaths == 1)
+        s.setAppInBackground(true)
+        s.recordHealthyBackgroundSynthesis()
+        #expect(s.ambiguousDeaths == 0)
+        s.beginAttempt()                                   // killed again later
+        let relaunch = HDVoiceSettings(defaults: d)
+        relaunch.recoverFromCrashIfNeeded()
+        #expect(relaunch.isEnabled == true)                // counted as a first death, not a second
+        #expect(relaunch.ambiguousDeaths == 1)
+    }
+
+    /// A foreground synthesis says nothing about the background, so it must not erase the count.
+    @Test func aHealthyForegroundSynthesisDoesNotResetTheCount() {
+        let (d, cleanup) = freshDefaults(); defer { cleanup() }
+        let s = HDVoiceSettings(defaults: d)
+        s.isEnabled = true
+        s.setAppInBackground(true); s.beginAttempt()
+        HDVoiceSettings(defaults: d).recoverFromCrashIfNeeded()
+        s.setAppInBackground(false)
+        s.recordHealthyBackgroundSynthesis()
+        #expect(s.ambiguousDeaths == 1)
+    }
+
+    @Test func theBackgroundMarkerFollowsTheAppLifecycle() {
+        let (d, cleanup) = freshDefaults(); defer { cleanup() }
+        let center = NotificationCenter()
+        let settings = HDVoiceSettings(defaults: d)
+        func marked() -> Bool { d.bool(forKey: HDVoiceSettings.inBackgroundKey) }
+        let marker = HDBackgroundMarker(settings: settings, center: center, isInBackground: false)
+        #expect(marked() == false)
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        #expect(marked() == true)
+        center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        #expect(marked() == false)
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        #expect(marked() == false)
+        withExtendedLifetime(marker) {}
+        // a process launched by the OS into the background starts marked as background
+        _ = HDBackgroundMarker(settings: settings, center: center, isInBackground: true)
+        #expect(marked() == true)
     }
 
     @Test func staleCounterWithHDAlreadyOffResetsWithoutMessage() {

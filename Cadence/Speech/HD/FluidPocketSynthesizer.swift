@@ -128,6 +128,7 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
                     try await prepare()
                     continue
                 }
+                settings.recordHealthyBackgroundSynthesis()
                 return result.samples
             } catch {
                 guard HDComputePlacement.shouldRedoOnCPU(ranOn: usedPlacement, wanted: wanted.withLock({ $0 }), attempt: attempts) else { throw error }

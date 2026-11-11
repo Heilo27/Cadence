@@ -15,7 +15,7 @@ settings:
     GENERATE_INFOPLIST_FILE: NO
     TARGETED_DEVICE_FAMILY: "1,2"
 
-# HD Voice (experimental, opt-in): Kyutai Pocket TTS runs through FluidAudio's
+# HD Voice (the default engine): Kyutai Pocket TTS runs through FluidAudio's
 # Core ML pipeline. Pinned EXACTLY: the package is also what shipped the retired
 # Kokoro engine, so a bump is a deliberate, re-verified change.
 packages:

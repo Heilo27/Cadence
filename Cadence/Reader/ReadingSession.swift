@@ -54,7 +54,6 @@ final class ReadingSession {
     // Presentation (bound to the per-book ReadingProgress, autosaved)
     var speechRate: Double = 1.0
     var voiceGender: VoiceGender = .female
-    var usesHDVoice: Bool = false
 
     // Engine — Apple's AVSpeechSynthesizer (premium neural voices when installed).
     let appleEngine = AppleSpeechEngine()
@@ -150,16 +149,14 @@ final class ReadingSession {
     }
 
     func setHDVoiceEnabled(_ enabled: Bool) {
-        hdSettings.isEnabled = enabled      // also clears stale notices
+        // The one switch (shared with the library settings screen): writes it, clears stale notices,
+        // stops a download nobody is waiting for, or starts one if the model is missing.
+        HDVoiceAutoDownloader.shared.setHDEnabled(enabled)
         hdVoiceEnabled = enabled
         if enabled { hdFellBack = false }
         hdNotice = enabled ? nil : hdNotice
-        if !enabled {
-            appleCoversUntilHDWarm = false
-            if hdStore.isDownloading { hdStore.cancelDownload() }   // nobody is waiting for it now
-        }
+        if !enabled { appleCoversUntilHDWarm = false }
         restartIfEngineChanges()
-        HDVoiceAutoDownloader.shared.evaluate()    // turning it on starts the download if it is missing
     }
 
     /// Remove the downloaded models. Playback continues on Apple if HD was active.
@@ -253,9 +250,6 @@ final class ReadingSession {
         if isPlaying { play() }
     }
 
-    /// Legacy flag, unused. HD Voice is controlled by `hdVoiceEnabled` / `HDVoiceSettings`.
-    var hdVoiceAvailable: Bool { false }
-
     var currentChapter: Chapter? {
         guard let document, document.chapters.indices.contains(chapterIndex) else { return nil }
         return document.chapters[chapterIndex]
@@ -285,11 +279,9 @@ final class ReadingSession {
             highlightedTokenIndex = p.wordIndex
             speechRate = p.speechRate
             voiceGender = VoiceGender(rawValue: p.voiceGender) ?? .female
-            usesHDVoice = p.usesHDVoice
         } else {
             speechRate = library.defaultSpeechRate
             voiceGender = VoiceGender(rawValue: library.defaultVoiceGender) ?? .female
-            usesHDVoice = library.preferHDVoice
         }
         // Streaming prosody is ON by default when the model is available; the
         // per-sentence, disk-cached pipeline means it never blocks playback.
@@ -706,7 +698,6 @@ final class ReadingSession {
         progress.wordIndex = max(0, highlightedTokenIndex)
         progress.speechRate = speechRate
         progress.voiceGender = voiceGender.rawValue
-        progress.usesHDVoice = usesHDVoice
         progress.fractionComplete = computeFraction()
         progress.updatedAt = .now
         try? context.save()

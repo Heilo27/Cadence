@@ -5,6 +5,8 @@ import SwiftUI
 struct LibrarySettingsView: View {
     @Bindable var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
+    /// The one HD switch (`HDVoiceSettings`), the same one the reader's settings sheet flips.
+    @State private var hdEnabled = HDVoiceSettings().isEnabled
 
     var body: some View {
         NavigationStack {
@@ -42,11 +44,18 @@ struct LibrarySettingsView: View {
                     Picker("Speed", selection: $library.defaultSpeechRate) {
                         ForEach(Self.speedChoices, id: \.self) { Text(Self.label(for: $0)).tag($0) }
                     }
-                    Toggle("Prefer HD voice", isOn: $library.preferHDVoice)
                 } header: {
                     Text("New Books")
                 } footer: {
                     Text("Used the first time you open a book. Books you have already opened keep their own settings.")
+                }
+
+                Section {
+                    Toggle("HD Voice", isOn: $hdEnabled)
+                } header: {
+                    Text("HD Voice")
+                } footer: {
+                    Text("A more natural voice that runs on-device. On for every book; turn it off to read with the standard voice.")
                 }
 
                 Section("Speech") {
@@ -72,6 +81,7 @@ struct LibrarySettingsView: View {
                     Text("Cadence reads your books aloud with natural pacing, on-device.")
                 }
             }
+            .onChange(of: hdEnabled) { _, on in HDVoiceAutoDownloader.shared.setHDEnabled(on) }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

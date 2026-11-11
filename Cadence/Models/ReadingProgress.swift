@@ -29,17 +29,13 @@ final class ReadingProgress {
     /// "male" / "female" — resolved to a concrete voice by the speech engine.
     var voiceGender: String
 
-    /// Whether the HD neural voice is enabled for this book.
-    var usesHDVoice: Bool
-
     init(
         book: Book? = nil,
         chapterIndex: Int = 0,
         wordIndex: Int = 0,
         fractionComplete: Double = 0,
         speechRate: Double = 1.0,
-        voiceGender: String = "female",
-        usesHDVoice: Bool = false
+        voiceGender: String = "female"
     ) {
         self.book = book
         self.chapterIndex = chapterIndex
@@ -48,7 +44,6 @@ final class ReadingProgress {
         self.updatedAt = .now
         self.speechRate = speechRate
         self.voiceGender = voiceGender
-        self.usesHDVoice = usesHDVoice
     }
 }
 

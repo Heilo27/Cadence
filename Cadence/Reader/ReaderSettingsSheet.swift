@@ -161,8 +161,8 @@ struct ReaderSettingsSheet: View {
                                 .buttonStyle(.borderless).font(.caption)
                         }
                     }
-                case .failed(let message):
-                    Text("Download failed: \(message)")
+                case .failed:
+                    Text(store.state.failureMessage ?? "")
                         .font(.caption).foregroundStyle(.orange)
                     Button("Try again") { downloader.userStartedDownload() }
                 case .notInstalled:

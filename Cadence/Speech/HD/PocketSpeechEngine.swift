@@ -32,7 +32,8 @@ final class PocketSpeechEngine: SpeechEngine {
         var chunkGap: TimeInterval = 0.08
         var tick: Duration = .milliseconds(40)
         var backPressurePoll: Duration = .milliseconds(150)
-        /// Audio is queued but the played-frame counter has not moved for this long.
+        /// Audio is queued but the played-frame counter has not moved for this long, or everything
+        /// queued has played and synthesis has delivered nothing more for this long.
         var stallLimit: TimeInterval = 8
         /// How often a prepare the system refused because of an interruption is retried.
         var interruptionRetry: Duration = .seconds(1)
@@ -359,6 +360,7 @@ final class PocketSpeechEngine: SpeechEngine {
         var lastPlayed = -1
         var lastProgress = ContinuousClock.now
         var underrunReported = false
+        var starvedSince: ContinuousClock.Instant?
         while isCurrent(run) {
             try? await Task.sleep(for: config.tick)
             guard isCurrent(run) else { return }
@@ -383,6 +385,20 @@ final class PocketSpeechEngine: SpeechEngine {
             if starved != underrunReported {
                 underrunReported = starved
                 NarrationTrace.shared.record(starved ? "hd underrun: playback is waiting on synthesis" : "hd underrun over")
+            }
+
+            // Two clocks, one limit (NAR-7 AC4). A stuck player (audio queued, played counter frozen) and a
+            // starved listener (nothing queued, synthesis late) each fail after `stallLimit`. Starvation has
+            // its own clock because the player is idle by definition while it lasts, so the stuck-player
+            // clock can never see it; only the 30 s synthesis timeout would, which is a long silence.
+            if starved {
+                starvedSince = starvedSince ?? .now
+                if ContinuousClock.now - starvedSince! > .seconds(config.stallLimit) {
+                    fail(run: run, reason: "HD Voice: synthesis could not keep up.")
+                    return
+                }
+            } else {
+                starvedSince = nil
             }
 
             if played != lastPlayed || isPaused || scheduledFrames <= played {
