@@ -1,4 +1,5 @@
 import Foundation
+import os
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -149,8 +150,32 @@ final class ProsodyBaker {
     private var inFlight: Task<Generation, Never>?
     private var chainToken = 0
 
-    /// Whether the on-device model is usable. Probed once.
-    static var isModelAvailable: Bool {
+    /// Whether the on-device model is usable: the ONE home for this answer. It is read from SwiftUI
+    /// bodies and on every model session, so it is a cached value, never a live probe: touching
+    /// `SystemLanguageModel.availability` repeatedly woke the OS GenerativeModels telemetry daemon
+    /// (it loops on a lockfile it cannot open on devices where Apple Intelligence is not
+    /// provisioned, e.g. the simulator), and on a phone a per-body probe was the hot path of two
+    /// background CPU-limit kills (TASK-013). The probe runs once, lazily, and again only through
+    /// `refreshModelAvailability()` (the app calls it when it returns to the foreground, the
+    /// moment a model download or an Apple Intelligence switch could have changed the answer).
+    static var isModelAvailable: Bool { availabilityCache.withLock { $0 } }
+
+    /// Probes the model again and returns the fresh answer.
+    @discardableResult
+    static func refreshModelAvailability() -> Bool {
+        let fresh = probeModelAvailability()
+        availabilityCache.withLock { $0 = fresh }
+        return fresh
+    }
+
+    private static let availabilityCache = OSAllocatedUnfairLock(initialState: probeModelAvailability())
+
+    /// How many live probes have run this process (tests assert reads never add to it).
+    static var availabilityProbeCount: Int { probeCounter.withLock { $0 } }
+    private static let probeCounter = OSAllocatedUnfairLock(initialState: 0)
+
+    private static func probeModelAvailability() -> Bool {
+        probeCounter.withLock { $0 += 1 }
         #if canImport(FoundationModels)
         if #available(iOS 26, *) {
             if case .available = SystemLanguageModel.default.availability { return true }

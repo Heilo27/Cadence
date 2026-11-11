@@ -46,6 +46,12 @@ final class ProsodyEnricher {
         self.baker = baker
     }
 
+    /// Whether this enricher may call the model. Set by the reading session from the user's
+    /// "Prepare narration" switch (`ProsodyPassCoordinator.isPreparationEnabled`, its one home).
+    /// While false, narration still uses whatever the disk cache already holds and speaks the
+    /// rest plain, and nothing here calls Foundation Models.
+    var allowsGeneration: @MainActor () -> Bool = { true }
+
     /// User pronunciation corrections, applied to the final SSML so mispronounced
     /// names/words read right. Set when a book is opened.
     var lexicon: PronunciationLexicon?
@@ -96,6 +102,16 @@ final class ProsodyEnricher {
         guard mode == .foundationModel else {
             return EnrichedText(text: Self.wrap(sentence), wasEnriched: false)
         }
+        guard allowsGeneration() else {
+            // Preparation is switched off: cache only, no model call. A miss is plain for now
+            // and is not remembered, so switching back on enriches it.
+            if let store, let cached = await store.ssml(for: sentence) {
+                let result = EnrichedText(text: cached, wasEnriched: true)
+                cache[sentence] = result
+                return result
+            }
+            return EnrichedText(text: Self.wrap(sentence), wasEnriched: false)
+        }
         // The shared baker handles cache-check → model → ProsodyGuard → store.
         let baked = await baker.bake(sentence, store: store, context: context)
         let result = EnrichedText(text: baked.ssml, wasEnriched: baked.enriched)
@@ -135,21 +151,8 @@ final class ProsodyEnricher {
     static func xmlEscape(_ s: String) -> String { ProsodyBaker.xmlEscape(s) }
     static func unfence(_ s: String) -> String { ProsodyBaker.unfence(s) }
 
-    /// Cached availability. We probe the Foundation Models framework at most
-    /// ONCE per process: touching `SystemLanguageModel.availability` repeatedly
-    /// on a device where Apple Intelligence isn't provisioned (e.g. the
-    /// simulator) wakes the OS GenerativeModels telemetry daemon, which then
-    /// loops on a lockfile it can't open. Probe once, remember the answer.
-    private static let cachedAvailability: Bool = {
-        #if canImport(FoundationModels)
-        if #available(iOS 26, *) {
-            if case .available = SystemLanguageModel.default.availability { return true }
-        }
-        #endif
-        return false
-    }()
-
-    var isModelAvailable: Bool { Self.cachedAvailability }
+    /// Whether the on-device model is usable. One home: `ProsodyBaker.isModelAvailable` (cached).
+    var isModelAvailable: Bool { ProsodyBaker.isModelAvailable }
 
     /// Break a chapter into paragraph-sized groups. Retained for tests.
     static func segment(_ text: String) -> [String] {

@@ -15,8 +15,15 @@ import CryptoKit
 actor ProsodyStore {
     private let bookID: UUID
     private let fileURL: URL
+    private let failuresURL: URL
     private var map: [String: String]
+    /// Per sentence: how many whole passes ended with its generation failed. A failure is never
+    /// cached as an answer (a transient one would poison the book), so this count is what lets
+    /// a sentence that fails every time stop being retried forever: the pass stores it plain
+    /// once the count reaches its cap. Persisted beside the cache so it spans launches.
+    private var failedPasses: [String: Int]
     private var dirty = false
+    private var failuresDirty = false
     private var lastFlush = Date.distantPast
     /// Set when the book is deleted. A bake that was in flight at that moment still reports
     /// its sentence to this store; without the flag the write would recreate the cache file.
@@ -45,11 +52,18 @@ actor ProsodyStore {
         self.bookID = bookID
         let dir = URL.prosodyDirectory
         self.fileURL = dir.appendingPathComponent("\(bookID.uuidString)-v\(Self.promptVersion).json")
+        self.failuresURL = Self.failuresURL(bookID: bookID, version: Self.promptVersion, in: dir)
         if let data = try? Data(contentsOf: fileURL),
            let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
             self.map = decoded
         } else {
             self.map = [:]
+        }
+        if let data = try? Data(contentsOf: failuresURL),
+           let decoded = try? JSONDecoder().decode([String: Int].self, from: data) {
+            self.failedPasses = decoded
+        } else {
+            self.failedPasses = [:]
         }
         // Best-effort cleanup of superseded caches for this book: the original
         // unversioned file and any older prompt versions.
@@ -58,6 +72,7 @@ actor ProsodyStore {
         for v in 1..<Self.promptVersion {
             try? FileManager.default.removeItem(
                 at: dir.appendingPathComponent("\(bookID.uuidString)-v\(v).json"))
+            try? FileManager.default.removeItem(at: Self.failuresURL(bookID: bookID, version: v, in: dir))
         }
     }
 
@@ -75,19 +90,51 @@ actor ProsodyStore {
     /// once per second so a fast producer doesn't thrash I/O.
     func store(ssml: String, for sentence: String) {
         guard !discarded else { return }
-        map[Self.key(sentence)] = ssml
+        let key = Self.key(sentence)
+        map[key] = ssml
         dirty = true
+        // An answer, of any kind, supersedes the failure history.
+        if failedPasses.removeValue(forKey: key) != nil { failuresDirty = true }
         flushIfDue()
+    }
+
+    /// How many passes have ended with this sentence's generation failed.
+    func failedPassCount(for sentence: String) -> Int {
+        failedPasses[Self.key(sentence)] ?? 0
+    }
+
+    /// One more pass ended with this sentence's generation failed; returns the new count.
+    /// Persisted with the next flush.
+    @discardableResult
+    func recordFailedPass(for sentence: String) -> Int {
+        guard !discarded else { return 0 }
+        let key = Self.key(sentence)
+        let count = (failedPasses[key] ?? 0) + 1
+        failedPasses[key] = count
+        failuresDirty = true
+        return count
     }
 
     /// Force a write (call when a chapter/book pass completes or on teardown).
     func flush() {
-        guard dirty, !discarded else { return }
-        if let data = try? JSONEncoder().encode(map) {
-            try? data.write(to: fileURL, options: .atomic)
+        guard !discarded else { return }
+        if dirty {
+            do {
+                try JSONEncoder().encode(map).write(to: fileURL, options: .atomic)
+            } catch {
+                Log.prosody.error("prosody cache not written: \(error.localizedDescription, privacy: .public)")
+            }
+            dirty = false
+            lastFlush = .now
         }
-        dirty = false
-        lastFlush = .now
+        if failuresDirty {
+            do {
+                try JSONEncoder().encode(failedPasses).write(to: failuresURL, options: .atomic)
+            } catch {
+                Log.prosody.error("prosody failure counts not written: \(error.localizedDescription, privacy: .public)")
+            }
+            failuresDirty = false
+        }
     }
 
     /// The book was deleted: forget everything, remove the cache file, and ignore any write
@@ -95,7 +142,9 @@ actor ProsodyStore {
     func discard() {
         discarded = true
         map = [:]
+        failedPasses = [:]
         dirty = false
+        failuresDirty = false
         Self.removeCache(bookID: bookID)
     }
 
@@ -106,7 +155,12 @@ actor ProsodyStore {
         try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(bookID.uuidString).json"))
         for v in 1...promptVersion {
             try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(bookID.uuidString)-v\(v).json"))
+            try? FileManager.default.removeItem(at: failuresURL(bookID: bookID, version: v, in: dir))
         }
+    }
+
+    private nonisolated static func failuresURL(bookID: UUID, version: Int, in dir: URL) -> URL {
+        dir.appendingPathComponent("\(bookID.uuidString)-v\(version)-failures.json")
     }
 
     private func flushIfDue() {

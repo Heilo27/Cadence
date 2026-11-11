@@ -53,7 +53,7 @@ final class ProsodyBackgroundRunner {
         // audio mode no longer keeps the process alive, so ask for a grant to carry on.
         pass.onAudioPlayingChanged = { [weak self] in
             guard let self, self.isBackgrounded, !self.pass.isAudioPlaying,
-                  self.pass.hasPendingWork else { return }
+                  self.pass.isPreparationEnabled, self.pass.hasPendingWork else { return }
             self.beginTime()
         }
     }
@@ -70,7 +70,7 @@ final class ProsodyBackgroundRunner {
     func didEnterBackground() {
         isBackgrounded = true
         pass.enterBackground()
-        guard pass.hasPendingWork else { return }
+        guard pass.isPreparationEnabled, pass.hasPendingWork else { return }
         beginTime()
         scheduleOvernight()
     }
@@ -78,6 +78,7 @@ final class ProsodyBackgroundRunner {
     func didBecomeActive() {
         isBackgrounded = false
         endTime()
+        pass.refreshModelAvailability()
         pass.enterForeground()
     }
 

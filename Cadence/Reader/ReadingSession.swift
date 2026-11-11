@@ -247,6 +247,7 @@ final class ReadingSession {
         // Share the SAME prosody store the background pass uses for this book, so
         // its writes are visible here and vice-versa.
         enricher.store = library.prosodyPass.store(for: book.id)
+        enricher.allowsGeneration = { [pass = library.prosodyPass] in pass.isPreparationEnabled }
         enricher.lexicon = library.pronunciation
         appleEngine.enricher = enricher
         // Snapshot the pronunciation corrections into the engine (AVSpeech ignores
