@@ -57,3 +57,15 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.heiloprojects.cadenceTests
         GENERATE_INFOPLIST_FILE: YES
+
+  CadenceUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: CadenceUITests
+    dependencies:
+      - target: Cadence
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.heiloprojects.cadenceUITests
+        GENERATE_INFOPLIST_FILE: YES
