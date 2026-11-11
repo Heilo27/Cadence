@@ -151,6 +151,12 @@ final class ReaderChromeUITests: XCTestCase {
         XCTAssertEqual(speedButton.label, "Reading speed, \(original)")
     }
 
+    /// A row of the voice dialog by voice name. The row for the voice in use carries a "\u{2713} " prefix
+    /// (Worf W-1), so match on the end of the label.
+    private func voiceChoice(_ name: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", name)).firstMatch
+    }
+
     /// OC-015-U8 · AC1 · the voice choice (now a dialog, was a Menu) offers the same two choices, holds
     /// the bars up while open, and choosing works. Given the dialog open 5 s, when "Male" is chosen,
     /// then the bars are still up and the voice label says Male; Female is offered too.
@@ -162,17 +168,17 @@ final class ReaderChromeUITests: XCTestCase {
         let other = before == "Voice: Male" ? "Female" : "Male"
         voiceButton.tap()
         XCTAssertTrue(app.staticTexts["Voice"].waitForExistence(timeout: 3), "voice dialog did not open\n\(app.debugDescription)")
-        XCTAssertTrue(app.buttons["Female"].exists && app.buttons["Male"].exists, "voice dialog lost a choice\n\(app.debugDescription)")
+        XCTAssertTrue(voiceChoice("Female").exists && voiceChoice("Male").exists, "voice dialog lost a choice\n\(app.debugDescription)")
         sleep(5)
         saveShot("voice-dialog-after-5s")
         XCTAssertTrue(app.staticTexts["Voice"].exists, "voice dialog vanished while open")
-        app.buttons[other].firstMatch.tap()
+        voiceChoice(other).tap()
         XCTAssertTrue(waitShown(true, 1), "bars faded behind the open voice dialog")
         XCTAssertEqual(voiceButton.label, "Voice: \(other)", "choosing a voice did not take")
         // Put it back so the setting is not left changed on the sim.
         voiceButton.tap()
         XCTAssertTrue(app.staticTexts["Voice"].waitForExistence(timeout: 3))
-        app.buttons[before.replacingOccurrences(of: "Voice: ", with: "")].firstMatch.tap()
+        voiceChoice(before.replacingOccurrences(of: "Voice: ", with: "")).tap()
         XCTAssertEqual(voiceButton.label, before)
     }
 

@@ -394,7 +394,7 @@ final class PocketSpeechEngine: SpeechEngine {
             if starved {
                 starvedSince = starvedSince ?? .now
                 if ContinuousClock.now - starvedSince! > .seconds(config.stallLimit) {
-                    fail(run: run, reason: "HD Voice: synthesis could not keep up.")
+                    fail(run: run, reason: "HD Voice: synthesis could not keep up.", trace: "synthesis starved past stall limit")
                     return
                 }
             } else {
