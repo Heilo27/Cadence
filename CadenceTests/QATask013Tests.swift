@@ -234,9 +234,8 @@ struct QATask013RetryCapTests {
 
     /// OC-NAR7-AC1 (spec: a pass counts each sentence once). given the same sentence appears
     /// twice in a book and always fails, when ONE pass runs, then its count is 1.
-    /// Known defect QA13-D1: `holdFailedPasses` runs between the two occurrences, so the same
-    /// pass counts the sentence twice and a repeated sentence settles in 2 passes, not 3.
-    /// withKnownIssue turns red the day this is fixed, so the marker cannot rot.
+    /// Was defect QA13-D1 (`holdFailedPasses` ran between the two occurrences, so one pass counted
+    /// the sentence twice). Fixed; this test now guards it.
     @Test func aRepeatedFailingSentenceIsCountedOncePerPass() async {
         let device = QA13Device(texts: [qa13Alpha, qa13Bravo, qa13Alpha, qa13Charlie])
         defer { device.cleanUp() }
@@ -328,7 +327,7 @@ struct QATask013DoneTests {
     /// OC-NAR7-AC2 (unreadable remembered per file). given an unreadable EPUB, when launches run,
     /// then it is parsed once; a changed modification time ALONE (same size) re-opens it, and an
     /// untouched file does not. Also pins the stale-label side: the label of a book that will
-    /// never bake must not read "queued" forever (QA13-D3, known issue).
+    /// never bake must not read "queued" forever (QA13-D3, fixed; guarded by the label checks below).
     /// Red if: the fingerprint drops the mtime (the second change would not re-parse), or the
     /// unreadable mark is not persisted (launch 2 parses again).
     @Test func anUnreadableBookIsReopenedWhenOnlyItsModificationTimeChanges() async throws {

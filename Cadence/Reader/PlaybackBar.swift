@@ -97,7 +97,7 @@ struct PlaybackBar: View {
         .onChange(of: showSpeed || showVoice) { _, presented in onDialogPresentedChange(presented) }
         .confirmationDialog("Voice", isPresented: $showVoice, titleVisibility: .visible) {
             ForEach(VoiceGender.allCases) { gender in
-                Button(gender.displayName) { session.setVoice(gender) }
+                Button(Self.voiceChoiceLabel(gender, current: session.voiceGender)) { session.setVoice(gender) }
             }
         }
         .confirmationDialog("Reading Speed", isPresented: $showSpeed, titleVisibility: .visible) {
@@ -105,6 +105,12 @@ struct PlaybackBar: View {
                 Button(rateLabel(rate)) { session.setSpeechRate(rate) }
             }
         }
+    }
+
+    /// The voice dialog's row label: the name, with a check mark on the voice now in use (the
+    /// old Menu picker showed this itself; a dialog does not). The one home for these labels.
+    static func voiceChoiceLabel(_ gender: VoiceGender, current: VoiceGender) -> String {
+        gender == current ? "\u{2713} \(gender.displayName)" : gender.displayName
     }
 
     /// Caption under the progress line: the current preparation step, or an error.

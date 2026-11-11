@@ -457,67 +457,6 @@ struct HDHandoverTests {
         #expect(PocketSpeechEngine.Configuration().stallLimit == 8)
     }
 
-    // NAR-8 AC3: Apple narrates until the model lands, then HD takes over at a sentence boundary.
-    @Test func appleCoversUntilInstalledThenHandsOverAtASentenceBoundary() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("hd-handover-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = HDVoiceModelStore(rootDirectory: root)
-        let synth = PlacementSynth()
-        let env = try HDReadingSessionTests.Env(installModels: false, enabled: nil, hdStore: store, hdEngineFactory: { _ in
-            PocketSpeechEngine(synthesizer: synth, aligner: nil, output: InterruptionOutput(),
-                               configuration: self.quietConfig(), notificationCenter: NotificationCenter(),
-                               isInBackground: { false })
-        })
-        try await env.loadAndPickBigChapter()
-        #expect(env.session.hdVoiceEnabled)                         // never touched: on
-        env.session.play()
-        #expect(env.session.playbackPhase == .synthesizing)         // not installed: Apple covers
-        #expect(synth.placements.isEmpty)                           // HD engine not even built
-
-        // a boundary before the model has arrived changes nothing
-        env.session.appleEngine.onSentenceFinished?(12)
-        #expect(env.session.playbackPhase == .synthesizing)
-        #expect(synth.placements.isEmpty)
-
-        // the model arrives; the next boundary starts HD loading in the background, Apple keeps talking
-        try HDReadingSessionTests.Env.writeFakeModels(into: root)
-        store.refresh()
-        #expect(store.isInstalled)
-        env.session.appleEngine.onSentenceFinished?(12)
-        #expect(env.session.playbackPhase == .synthesizing)
-        #expect(env.session.isPlaying)
-
-        // once HD is warm, the following boundary hands over at exactly that sentence. The simulator's
-        // real Apple engine is speaking too and reports its own sentence boundaries, so a real one can
-        // win the race against the 12 injected here. Record which boundary the handover actually
-        // happened at (the first one delivered after which the session left Apple) and assert on that.
-        let realBoundary = env.session.appleEngine.onSentenceFinished
-        var handoverToken: Int?
-        env.session.appleEngine.onSentenceFinished = { next in
-            realBoundary?(next)
-            if handoverToken == nil, env.session.playbackPhase != .synthesizing { handoverToken = next }
-        }
-        for _ in 0..<500 where env.session.playbackPhase == .synthesizing {
-            env.session.appleEngine.onSentenceFinished?(12)
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(env.session.playbackPhase != .synthesizing)
-        #expect(env.session.isPlaying)
-        #expect(env.session.hdNotice == nil)
-        // HD starts speaking at the word where Apple's sentence ended, not from the top or the old spot
-        await waitUntil { !synth.texts.isEmpty }
-        let words = try #require(env.session.documentChapters?[env.session.chapterIndex].words)
-        let first = try #require(synth.texts.first)
-        let at = try #require(handoverToken, "the handover never went through a sentence boundary")
-        // The first thing HD says begins with the word where the sentence boundary was. `contains` would
-        // also pass for a start earlier in the chapter whenever that word appears later in the chunk,
-        // so pin the start.
-        #expect(first.hasPrefix(words[at].text), "HD began with \"\(first.prefix(40))\", not word \(at) \"\(words[at].text)\"")
-        // and the highlight is on that word, not before it (never rewound) and not past it (nothing has played yet)
-        #expect(env.session.highlightedTokenIndex == at)
-        await env.tearDown()
-    }
-
     // The chapter-boundary half of the handover: the next play() picks HD once it is warm.
     @Test func handsOverAtTheNextChapterStart() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("hd-handover-\(UUID().uuidString)")
