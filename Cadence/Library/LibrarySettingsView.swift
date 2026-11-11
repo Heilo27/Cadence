@@ -49,6 +49,16 @@ struct LibrarySettingsView: View {
                     Text("Used the first time you open a book. Books you have already opened keep their own settings.")
                 }
 
+                Section {
+                    Toggle("Prepare narration", isOn: Binding(
+                        get: { library.prosodyPass.isPreparationEnabled },
+                        set: { library.prosodyPass.setPreparationEnabled($0) }))
+                } header: {
+                    Text("Narration")
+                } footer: {
+                    Text("Cadence prepares your books in the background so they read with natural pacing. Turn this off to stop that work and save battery; books still read aloud, with whatever is already prepared.")
+                }
+
                 Section("Speech") {
                     NavigationLink {
                         PronunciationView(lexicon: library.pronunciation)

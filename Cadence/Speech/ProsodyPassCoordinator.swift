@@ -31,14 +31,69 @@ import OSLog
 @Observable
 final class ProsodyPassCoordinator {
 
-    /// 0…1 enrichment progress per book id (1.0 == fully baked). Drives the
-    /// library "Preparing narration…" indicator.
-    private(set) var progress: [UUID: Double] = [:]
+    /// 0…1 enrichment progress per book id (1.0 == fully baked).
+    ///
+    /// Deliberately NOT observed: it changes on every baked sentence, and the Observation
+    /// framework tracks a property as a whole, so a view reading `progress[book.id]` was
+    /// re-evaluated for every book in the grid on every sentence (the main-thread re-render
+    /// storm behind two background CPU-limit kills, TASK-013). Views read `status(for:)`, which
+    /// only changes when the text a cell shows changes.
+    @ObservationIgnored private(set) var progress: [UUID: Double] = [:] {
+        didSet { refreshLabels() }
+    }
 
     /// The book the pass is baking right now. Books are baked one at a time, so
     /// every other queued book is waiting, not stalled; the library shows them as
-    /// queued rather than as a spinner stuck at 0%.
-    private(set) var bakingBookID: UUID?
+    /// queued rather than as a spinner stuck at 0%. Not observed, for the reason `progress` is
+    /// not: views read `status(for:)`.
+    @ObservationIgnored private(set) var bakingBookID: UUID? {
+        didSet { refreshLabels() }
+    }
+
+    /// What a library cell shows about this book's narration preparation, or nil for nothing.
+    struct PrepLabel: Equatable {
+        let text: String
+        /// True for the book being baked right now (the cell shows a spinner).
+        let active: Bool
+    }
+
+    /// One book's narration label as an observable of its own, so a cell is re-evaluated only
+    /// when ITS label changes: the baking book's text moves one tenth of a percent at a time,
+    /// every other cell stays put however many sentences bake.
+    @MainActor @Observable
+    final class BookPrepStatus {
+        fileprivate(set) var label: PrepLabel?
+        fileprivate init(label: PrepLabel?) { self.label = label }
+    }
+
+    @ObservationIgnored private var statuses: [UUID: BookPrepStatus] = [:]
+
+    /// The observable label for a library cell. Reading it registers nothing on the coordinator
+    /// itself, only on the returned status.
+    func status(for bookID: UUID) -> BookPrepStatus {
+        if let existing = statuses[bookID] { return existing }
+        let created = BookPrepStatus(label: label(for: bookID))
+        statuses[bookID] = created
+        return created
+    }
+
+    /// The label a book gets right now. The text is one decimal of a percent: a whole book is
+    /// thousands of sentences, so whole percents sat at 0% for minutes and read as stuck.
+    private func label(for bookID: UUID) -> PrepLabel? {
+        guard canPrepare else { return nil }
+        let p = progress[bookID] ?? 0
+        guard p < 1.0 else { return nil }
+        guard bakingBookID == bookID else { return PrepLabel(text: "Narration queued", active: false) }
+        return PrepLabel(text: "Narration \(p.formatted(.percent.precision(.fractionLength(1))))", active: true)
+    }
+
+    /// Re-derives every handed-out label and publishes only the ones that changed.
+    private func refreshLabels() {
+        for (id, status) in statuses {
+            let fresh = label(for: id)
+            if status.label != fresh { status.label = fresh }
+        }
+    }
 
     /// The book currently being read, if any. Its baking is prioritized and other
     /// books' baking pauses so the reader's audio never contends with the model.
@@ -121,15 +176,32 @@ final class ProsodyPassCoordinator {
     private var runTask: Task<Void, Never>?
     private var context: ModelContext?
 
-    /// Called when the pass has nothing left to bake (every book done, or the model faulted),
-    /// so the background runner can release its background time and tasks early.
+    /// Called when the pass has nothing left to do for now (every book done, the model
+    /// faulted, or the user switched preparation off), so the background runner can release its
+    /// background time and tasks early.
     var onDrained: (() -> Void)?
+
+    /// UserDefaults key of the "Prepare narration" switch. The one home of the setting: the
+    /// settings screen, the background tasks and the reader all read it through this pass.
+    static let preparationEnabledKey = "narration.prepareEnabled"
+
+    /// The user's "Prepare narration" switch (default ON). While OFF the pass does no work
+    /// (it stops at the next sentence boundary and keeps its queue), no background task is
+    /// scheduled or started, and nothing calls Foundation Models; narration itself is untouched
+    /// and uses whatever is already cached. Change it through `setPreparationEnabled(_:)`.
+    private(set) var isPreparationEnabled = true
+
+    /// Called when preparation is switched OFF, so scheduled background tasks can be cancelled.
+    @ObservationIgnored var onPreparationDisabled: (() -> Void)?
 
     /// Test seams. In the app all three are nil/default.
     /// `availability` replaces the device/test-host check; `sentenceSource` replaces fetching
     /// the SwiftData `Book` and parsing its EPUB.
     private let availability: (() -> Bool)?
     private let sentenceSource: ((UUID) async -> BakeInput?)?
+    /// Opens a book's EPUB. `EPUBParser.parse` in the app; a seam so tests can count the parses
+    /// and make a book unreadable.
+    private let parse: @Sendable (URL) throws -> EPUBDocument
     private let baker: ProsodyBaker
     /// How often a sleeping pass re-checks whether HD speech has stopped.
     private let pollInterval: Duration
@@ -140,25 +212,46 @@ final class ProsodyPassCoordinator {
     /// Where the baked-book set persists. `.standard` in the app; tests inject a scratch suite.
     private let defaults: UserDefaults
 
+    /// The device's thermal state. The pass sleeps while it is `.serious` or `.critical`.
+    /// A seam so tests can heat and cool the "device".
+    private let thermalState: () -> ProcessInfo.ThermalState
+
     init(throttle: Duration = .milliseconds(200), defaults: UserDefaults = .standard,
          pollInterval: Duration = .milliseconds(500),
          baker: ProsodyBaker = .shared,
          availability: (() -> Bool)? = nil,
+         thermalState: @escaping () -> ProcessInfo.ThermalState = { ProcessInfo.processInfo.thermalState },
+         parse: @escaping @Sendable (URL) throws -> EPUBDocument = { try EPUBParser.parse(url: $0) },
          sentenceSource: ((UUID) async -> BakeInput?)? = nil) {
         self.throttle = throttle
         self.defaults = defaults
+        self.thermalState = thermalState
+        self.isPreparationEnabled = (defaults.object(forKey: Self.preparationEnabledKey) as? Bool) ?? true
         self.pollInterval = pollInterval
         self.baker = baker
         self.availability = availability
         self.sentenceSource = sentenceSource
+        self.parse = parse
     }
 
     /// Consecutive generation failures that abort the pass for this launch. A run of failures
     /// means the model is down (assets missing, rate limited), not that those sentences are
-    /// bad; grinding on would burn battery to bake nothing. Failed sentences are never
-    /// cached, so the next launch retries them.
+    /// bad; grinding on would burn battery to bake nothing. The run is still counted against
+    /// its sentences (see `maxFailedPasses`) so that a book the model keeps refusing converges.
     static let maxConsecutiveFailures = 10
-    private(set) var modelFaulted = false
+
+    /// Passes a sentence's generation may fail, counted per sentence across launches, before
+    /// it is stored as "speaks plain" and counts as done. A failure is never cached on its own
+    /// (a transient one once poisoned whole books), but without a limit one sentence that fails
+    /// every time keeps its book unfinished forever: every launch re-parses it and calls the
+    /// model again. A pass counts each failed sentence once, when it ends, when a later sentence
+    /// generates, or when a run of failures stops it. A pass that stops for another reason (the
+    /// user switched preparation off, the app was suspended, the reader opened another book)
+    /// counts nothing: it was interrupted, the sentences did not fail it.
+    static let maxFailedPasses = 3
+    private(set) var modelFaulted = false {
+        didSet { refreshLabels() }
+    }
 
     /// Persisted set of book ids fully baked at the current prompt version.
     private static var doneKey: String { "prosodyBaked.v\(ProsodyStore.promptVersion)" }
@@ -167,8 +260,31 @@ final class ProsodyPassCoordinator {
         set { defaults.set(Array(newValue), forKey: Self.doneKey) }
     }
 
+    /// Books whose EPUB failed to open, each with the fingerprint of the file that failed, so a
+    /// broken file is not re-opened every launch. Persisted; cleared per book when it opens.
+    private static let unreadableKey = "prosodyUnreadable"
+    private var unreadableBooks: [String: String] {
+        get { defaults.dictionary(forKey: Self.unreadableKey) as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: Self.unreadableKey) }
+    }
+
+    /// What identifies this version of the file for `unreadableBooks`: its size, its modification
+    /// time and the app build (a parser fix ships with a new build and deserves another try).
+    /// Nil when the file cannot be inspected, which is never remembered as unreadable.
+    nonisolated static func fileFingerprint(_ url: URL) -> String? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = (attrs[.size] as? NSNumber)?.int64Value,
+              let modified = attrs[.modificationDate] as? Date else { return nil }
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+        return "\(size):\(modified.timeIntervalSince1970):\(build)"
+    }
+
     /// Whether the book is persisted as fully baked at the current prompt version.
     func isBaked(_ id: UUID) -> Bool { doneBookIDs.contains(id.uuidString) }
+
+    /// Whether the pass may do work right now: the device can run it and the user has not
+    /// switched preparation off.
+    var canPrepare: Bool { isPreparationEnabled && isAvailable }
 
     /// Whether the background pass can run at all on this device. Never under a test host:
     /// the pass would keep the host busy over the DEBUG sample books after the tests finish,
@@ -177,6 +293,16 @@ final class ProsodyPassCoordinator {
         guard !modelFaulted else { return false }
         if let availability { return availability() }
         return !AppEnvironment.isRunningTests && ProsodyBaker.isModelAvailable
+    }
+
+    /// Probes the model again (the app calls this each time it returns to the foreground) and
+    /// updates what the library shows. When the model has just become available, the library
+    /// joins the queue, exactly as it does at launch.
+    func refreshModelAvailability() {
+        let wasAvailable = isAvailable
+        ProsodyBaker.refreshModelAvailability()
+        refreshLabels()
+        if !wasAvailable, isAvailable { enqueue(entries: libraryEntries()) }
     }
 
     func setContext(_ context: ModelContext) { self.context = context }
@@ -198,7 +324,7 @@ final class ProsodyPassCoordinator {
 
     /// `enqueue(_:)` over plain values: the part that needs no SwiftData `Book`.
     func enqueue(entries: [Entry]) {
-        guard isAvailable else { return }
+        guard canPrepare else { return }
         let done = doneBookIDs
         for entry in entries where !done.contains(entry.id.uuidString) {
             recency[entry.id] = max(recency[entry.id] ?? .distantPast, entry.recency)
@@ -208,6 +334,34 @@ final class ProsodyPassCoordinator {
             }
         }
         kick()
+    }
+
+    /// The user's "Prepare narration" switch. OFF: the pass stops at the next sentence
+    /// boundary (the sentence in the model finishes, everything baked is cached) and the
+    /// scheduled background tasks are cancelled. ON again: the library is queued afresh and
+    /// the pass resumes from the cache.
+    func setPreparationEnabled(_ enabled: Bool) {
+        guard enabled != isPreparationEnabled else { return }
+        isPreparationEnabled = enabled
+        defaults.set(enabled, forKey: Self.preparationEnabledKey)
+        refreshLabels()
+        if enabled {
+            enqueue(entries: libraryEntries())
+        } else {
+            onPreparationDisabled?()
+        }
+    }
+
+    /// Every book in the open library, for re-queuing after the switch comes back ON (books
+    /// offered while it was OFF were not queued).
+    private func libraryEntries() -> [Entry] {
+        guard let context else { return [] }
+        do {
+            return try context.fetch(FetchDescriptor<Book>()).map(Entry.init)
+        } catch {
+            Log.prosody.error("could not list the library to resume preparation: \(String(describing: error), privacy: .public)")
+            return []
+        }
     }
 
     /// The queued books in the order they will bake: the book being read, then the rest most
@@ -302,14 +456,14 @@ final class ProsodyPassCoordinator {
     // MARK: Driver
 
     private func kick() {
-        guard isAvailable, !isRunning, !isSuspended, !queue.isEmpty else { return }
+        guard canPrepare, !isRunning, !isSuspended, !queue.isEmpty else { return }
         isRunning = true
         runTask = Task { await run() }
     }
 
     private func run() async {
         defer { isRunning = false }
-        while !queue.isEmpty, !isSuspended {
+        while !queue.isEmpty, !isSuspended, isPreparationEnabled {
             // The book being read first so its enrichment lands first, then most recent.
             guard let bookID = pendingOrder.first else { break }
             bakingBookID = bookID
@@ -320,7 +474,7 @@ final class ProsodyPassCoordinator {
             // already in the store, so resuming it later skips them.
             if finished { queue.removeAll { $0 == bookID } }
         }
-        if queue.isEmpty { onDrained?() }
+        if queue.isEmpty || !isPreparationEnabled { onDrained?() }
     }
 
     /// Returns false when the pass yielded (to a different book the reader opened, or a
@@ -345,9 +499,23 @@ final class ProsodyPassCoordinator {
         if let sentenceSource { return await sentenceSource(bookID) }
         guard let book = fetchBook(bookID) else { return nil }
         let url = book.storedURL
-        guard let doc = try? await Task.detached(priority: .utility, operation: {
-            try EPUBParser.parse(url: url)
-        }).value else { return nil }
+        // A file that failed to open stays failed until it changes (or the app does): without
+        // this, every launch unzipped and re-failed the same EPUB.
+        let fingerprint = Self.fileFingerprint(url)
+        if let fingerprint, unreadableBooks[bookID.uuidString] == fingerprint {
+            Log.prosody.notice("prosody pass: skipping a book that did not open last time and has not changed")
+            return nil
+        }
+        let parse = self.parse
+        let doc: EPUBDocument
+        do {
+            doc = try await Task.detached(priority: .utility, operation: { try parse(url) }).value
+        } catch {
+            Log.prosody.error("prosody pass: book did not open: \(error.localizedDescription, privacy: .public)")
+            if let fingerprint { unreadableBooks[bookID.uuidString] = fingerprint }
+            return nil
+        }
+        if unreadableBooks[bookID.uuidString] != nil { unreadableBooks[bookID.uuidString] = nil }
 
         // Contexts are built per CHAPTER (quote state and neighbours never cross a chapter) by
         // the same ProsodyContext.build the playback engine uses, so both paths prompt the
@@ -379,8 +547,14 @@ final class ProsodyPassCoordinator {
 
         let store = store(for: bookID)
         var completed = 0
-        var failures = 0              // sentences whose generation failed (not cached; retried next launch)
+        var failures = 0              // sentences whose generation failed (not cached; retried next pass)
         var consecutiveFailures = 0
+        // The failed sentences not yet counted. Each is held against its sentence
+        // (`ProsodyStore.recordFailedPass`) when a later sentence generates, when a run of
+        // failures stops the pass, or when the pass ends. A suspension, switch-off, yield or
+        // delete drops them: those interrupted the pass, the sentences did not fail it.
+        var failedRun: [String] = []
+        var heatNoted = false
         let total = sentences.count
 
         // Visit each sentence once. The cursor starts at the top of the book and, while this
@@ -390,18 +564,23 @@ final class ProsodyPassCoordinator {
         var cursor = 0
         var followedIndex: Int?
         for _ in 0..<total {
-            // Yield before every sentence. Stop for good if suspended; hand the pass to a
-            // different book the reader just opened (waiting for this book to finish first
-            // left the open book unbaked for hours); sleep while the HD voice is speaking so
-            // audio gets the device to itself.
+            // Yield before every sentence. Stop for good if suspended or switched off by the
+            // user; hand the pass to a different book the reader just opened (waiting for this
+            // book to finish first left the open book unbaked for hours); sleep while the HD
+            // voice is speaking so audio gets the device to itself, and while the device is hot.
             while true {
                 if cancelledBooks.contains(bookID) { return true }
-                if isSuspended { await store.flush(); return false }
+                if isSuspended || !isPreparationEnabled { await store.flush(); return false }
                 if let active = activeReadingBookID, active != bookID, queue.contains(active) {
                     await store.flush()
                     return false
                 }
-                guard isHDSynthesisActive else { break }
+                let hot = isThermallyConstrained
+                guard isHDSynthesisActive || hot else { break }
+                if hot, !heatNoted {
+                    heatNoted = true
+                    Log.prosody.notice("prosody pass paused: device is hot")
+                }
                 try? await Task.sleep(for: pollInterval)
             }
             // Pick after any wait: the reader may have moved while this pass slept.
@@ -427,8 +606,13 @@ final class ProsodyPassCoordinator {
                 if !baked.failed { recordTiming(since: began) }
                 if baked.failed {
                     failures += 1
+                    failedRun.append(sentence)
                     consecutiveFailures += 1
                     if consecutiveFailures >= Self.maxConsecutiveFailures {
+                        // Count the run before the pass stops. Otherwise a model that is down
+                        // (or throttling the background) ends every pass on the same sentences,
+                        // none of them is ever counted, and the book can never finish.
+                        failures -= await holdFailedPasses(&failedRun, store: store)
                         await store.flush()
                         progress[bookID] = Double(completed - failures) / Double(total)
                         if isBackgrounded {
@@ -446,10 +630,11 @@ final class ProsodyPassCoordinator {
                     }
                 } else {
                     consecutiveFailures = 0
+                    failures -= await holdFailedPasses(&failedRun, store: store)
                 }
                 try? await Task.sleep(for: throttle)   // don't cook the device
             }
-            // Failed sentences do not count as baked, so a book with unretried failures
+            // Failed sentences do not count as baked, so a book with failures still to retry
             // never reaches 1.0 (the library keeps showing it as in progress).
             progress[bookID] = Double(completed - failures) / Double(total)
 
@@ -462,11 +647,38 @@ final class ProsodyPassCoordinator {
         }
 
         if cancelledBooks.contains(bookID) { return true }
+        failures -= await holdFailedPasses(&failedRun, store: store)
         await store.flush()
-        // Only a book with no failed sentences is done. Otherwise it is left unmarked so the
-        // next launch re-walks it: baked sentences are skipped via the store, failed ones retry.
+        // A book is done when no sentence is left to retry. A sentence that failed fewer than
+        // `maxFailedPasses` passes is left unmarked so the next pass retries it (baked ones are
+        // skipped via the store); one that reached the limit was stored plain and no longer counts.
         if failures == 0 { markDone(bookID) }
         return true
+    }
+
+    /// Whether the device is hot enough (`.serious`, `.critical`) that the pass should rest.
+    private var isThermallyConstrained: Bool {
+        switch thermalState() {
+        case .serious, .critical: true
+        default: false
+        }
+    }
+
+    /// Counts one failed pass against each sentence in the run, and stores as "speaks plain" any
+    /// that reached `maxFailedPasses`, so they stop holding their book unfinished. Returns how many
+    /// of the run's sentences that settled. Empties the run.
+    private func holdFailedPasses(_ run: inout [String], store: ProsodyStore) async -> Int {
+        defer { run.removeAll() }
+        var settled = 0
+        let bySentence = Dictionary(grouping: run) { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        for (sentence, occurrences) in bySentence {
+            let count = await store.recordFailedPass(for: sentence)
+            guard count >= Self.maxFailedPasses else { continue }
+            Log.prosody.notice("prosody pass: a sentence failed \(count) passes; speaking it plain")
+            await store.store(ssml: ProsodyBaker.wrap(sentence), for: sentence)
+            settled += occurrences.count
+        }
+        return settled
     }
 
     /// Index of the sentence the position falls in: the last sentence starting at or before it

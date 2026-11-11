@@ -1,7 +1,7 @@
 # FRD: Narration
 
 What the listener experiences. Rules are in product terms; how they are built is in DEV-NOTES.md.
-Sources: DEV-NOTES, TASK-002 to TASK-009.
+Sources: DEV-NOTES, TASK-002 to TASK-009, TASK-013.
 
 ## NAR-1 Sentence boundaries
 Narration pauses between sentences, not inside them. One rule decides this for the pause between sentences, the breaths inside them and the word highlight timing, so they never disagree.
@@ -41,3 +41,13 @@ How a written word is said, without changing what is shown. The word on screen s
 - AC2: Honorifics keep the sentence's natural pacing: a sentence with an honorific is spoken with the same emphasis and pauses as one without. The highlight stays on the written word (no drift over a whole chapter).
 - AC3: A pronunciation entry for a word also covers its plural and possessive forms: an entry for "Weasley" covers "Weasleys", "Weasley's", "Weasley’s" and "Weasleys'", with the ending spoken as written. Otherwise whole words only: "Sam" does not change "Samuel", and "Weasleyish" is left alone.
 - AC4: A pronunciation entry no longer drops a sentence's natural pacing. The sentence keeps its emphasis and pauses, and the respelling is spoken in place of the written word. A respelling of several words is highlighted as the one written word.
+
+## NAR-7 Preparing narration
+The enrichment pass reads a book ahead of time so narration sounds natural. It prepares each sentence once, and a finished book costs nothing on later launches.
+- AC1: Retry cap. A sentence the on-device model fails to prepare is retried on later passes. After 3 failed passes, counted per book and kept across launches, it is stored as plain speech and counts as prepared, so one stubborn sentence can no longer keep a book unfinished. A failure inside the cap changes nothing: the sentence is retried and keeps its real enrichment if it succeeds. A pass counts a sentence only when its attempt failed. A pass that is interrupted (preparation switched off, the app suspended, the reader opens another book, the book deleted) counts nothing.
+- AC1a: A run of 10 failures in a row still stops the pass (the model is down or throttled), but those failed attempts are counted first, so a book the model keeps refusing, including one throttled in the background, still finishes. Accepted trade-off: a long outage or background throttling can store the sentences it hit as plain speech, about 10 sentences per 3 passes. Plain speech is the same voice without the added emphasis.
+- AC2: Done is remembered. A book with no sentence left to prepare is marked done for the current enrichment version and is not opened, parsed or sent to the model on later launches. A book whose file cannot be opened is remembered per file (size, modification time and app build) and is not opened again until the file or the app build changes.
+- AC3: A "Prepare narration" switch in Settings, on by default, remembered across launches. Off: the pass stops at the next sentence boundary, the overnight and "Finish preparing narration" background tasks are cancelled and not scheduled, the app asks the system for no background time for it, and no new model call is made for any book. The queue is kept, so switching on again resumes from the saved sentences without redoing any.
+- AC4: With the switch off narration still plays. A sentence with saved enrichment is spoken enriched, any other is spoken as plain Apple speech, and the reader's look-ahead does not call the model. Nothing is saved as plain while off, so switching on enriches those sentences later.
+- AC5: The pass rests while the device is hot (thermal state serious or critical) and carries on by itself when it cools to fair or below. It makes no new model call while resting.
+- AC6: Preparing a book does not make the library work harder. While one book is prepared, the library redraws only that book's cover (its percentage), never the other covers, and the app checks whether the on-device model is available once and again each time it returns to the foreground, never each time a cover is drawn. When the model becomes available (a model download finished, Apple Intelligence switched on), the library joins the queue on the next return to the foreground. Reason: a background run that redrew every cover on every prepared sentence, each time asking the model, hit the system's CPU limit twice in a day on a phone and was killed.

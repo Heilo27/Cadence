@@ -64,10 +64,27 @@ final class ProsodyBackgroundTasks {
     private var prepareRegistered = false
     /// How often a continued-processing task refreshes its progress UI.
     private let progressInterval: Duration
+    /// Hands a request to the system scheduler. A seam so tests can see what is scheduled
+    /// (the real scheduler cannot be used on the simulator).
+    private let submit: (BGTaskRequest) throws -> Void
+    /// Withdraws a scheduled task by identifier.
+    private let cancel: (String) -> Void
 
-    init(pass: ProsodyPassCoordinator, progressInterval: Duration = .seconds(1)) {
+    init(pass: ProsodyPassCoordinator, progressInterval: Duration = .seconds(1),
+         submit: @escaping (BGTaskRequest) throws -> Void = { try BGTaskScheduler.shared.submit($0) },
+         cancel: @escaping (String) -> Void = { BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: $0) }) {
         self.pass = pass
         self.progressInterval = progressInterval
+        self.submit = submit
+        self.cancel = cancel
+        // The user switched preparation off: take back everything scheduled for it.
+        pass.onPreparationDisabled = { [weak self] in self?.cancelScheduled() }
+    }
+
+    /// Withdraws the overnight and continued-processing requests.
+    func cancelScheduled() {
+        cancel(NarrationTaskID.overnight)
+        cancel(NarrationTaskID.prepare)
     }
 
     // MARK: Overnight processing
@@ -90,15 +107,19 @@ final class ProsodyBackgroundTasks {
     }
 
     func scheduleOvernight() {
+        guard pass.isPreparationEnabled else { return }
         let request = BGProcessingTaskRequest(identifier: NarrationTaskID.overnight)
         request.requiresExternalPower = true
         request.requiresNetworkConnectivity = false
-        do { try BGTaskScheduler.shared.submit(request) }
+        do { try submit(request) }
         catch { Log.prosody.error("overnight narration task not scheduled: \(error.localizedDescription, privacy: .public)") }
     }
 
     private func runOvernight(_ task: BGProcessingTask) async {
         guard let container else { task.setTaskCompleted(success: false); return }
+        // Scheduled before the user switched preparation off: nothing to do, and no reason to
+        // ask for another run.
+        guard pass.isPreparationEnabled else { task.setTaskCompleted(success: true); return }
         pass.setContext(container.mainContext)
         let books = (try? container.mainContext.fetch(FetchDescriptor<Book>())) ?? []
         await runOvernightPass(task, entries: books.map(ProsodyPassCoordinator.Entry.init))
@@ -124,7 +145,7 @@ final class ProsodyBackgroundTasks {
         await pass.waitUntilIdle()
         pass.endRuntime(.overnightTask)
         let finished = !pass.hasPendingWork
-        if !finished { scheduleOvernight() }
+        if !finished { scheduleOvernight() }   // not when switched off: scheduleOvernight checks
         run.complete(task, success: finished)
     }
 
@@ -132,17 +153,18 @@ final class ProsodyBackgroundTasks {
 
     /// Whether the system offers continued processing at all (never true on the simulator
     /// in tests: the pass itself is unavailable under a test host).
-    var canOfferPrepare: Bool { pass.isAvailable && pass.hasPendingWork }
+    var canOfferPrepare: Bool { pass.canPrepare && pass.hasPendingWork }
 
     /// Submit the continued-processing request. Call from a button action only.
     func startPrepare() {
+        guard pass.isPreparationEnabled else { return }
         registerPrepareIfNeeded()
         let request = BGContinuedProcessingTaskRequest(
             identifier: NarrationTaskID.prepare,
             title: "Preparing narration",
             subtitle: "Getting your library ready")
         request.strategy = .queue
-        do { try BGTaskScheduler.shared.submit(request) }
+        do { try submit(request) }
         catch { Log.prosody.error("continued narration task not submitted: \(error.localizedDescription, privacy: .public)") }
     }
 
@@ -178,7 +200,7 @@ final class ProsodyBackgroundTasks {
         task.progress.totalUnitCount = Self.progressUnits
         // The system expires a task that reports no progress, so keep it current. A suspended
         // pass (the model refused work in the background) ends the task rather than idle.
-        while pass.hasPendingWork, !pass.isSuspended, !run.expired {
+        while pass.hasPendingWork, !pass.isSuspended, pass.isPreparationEnabled, !run.expired {
             let fraction = pass.overallProgress
             task.progress.completedUnitCount = Int64(fraction * Double(Self.progressUnits))
             task.updateTitle("Preparing narration", subtitle: "\(Int(fraction * 100))% of your library")
@@ -186,6 +208,6 @@ final class ProsodyBackgroundTasks {
         }
         pass.endRuntime(.continuedTask)
         await pass.flushAll()
-        run.complete(task, success: !pass.hasPendingWork)
+        run.complete(task, success: !pass.hasPendingWork || !pass.isPreparationEnabled)
     }
 }

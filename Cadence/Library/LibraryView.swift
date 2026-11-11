@@ -134,17 +134,11 @@ private struct BookCoverCell: View {
     let book: Book
     @Environment(LibraryStore.self) private var library
 
-    /// Background prosody-bake status for this book, if it's still preparing:
-    /// a percentage while it is the book being baked, "queued" while it waits.
-    private var prepLabel: (text: String, active: Bool)? {
-        let pass = library.prosodyPass
-        guard pass.isAvailable else { return nil }
-        let p = pass.progress[book.id] ?? 0
-        guard p < 1.0 else { return nil }
-        guard pass.bakingBookID == book.id else { return ("Narration queued", false) }
-        // One decimal: a whole book is thousands of sentences, so whole percents
-        // sat at 0% for minutes and read as stuck.
-        return ("Narration \(p.formatted(.percent.precision(.fractionLength(1))))", true)
+    /// Background prosody-bake status for this book, if it's still preparing: a percentage
+    /// while it is the book being baked, "queued" while it waits. Observes only this book's
+    /// label, never the pass's per-sentence state, so baking does not re-render the grid.
+    private var prepLabel: ProsodyPassCoordinator.PrepLabel? {
+        library.prosodyPass.status(for: book.id).label
     }
 
     var body: some View {
