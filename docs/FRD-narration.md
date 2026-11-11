@@ -44,3 +44,12 @@ How a written word is said, without changing what is shown. The word on screen s
 - AC2: Honorifics keep the sentence's natural pacing: a sentence with an honorific is spoken with the same emphasis and pauses as one without. The highlight stays on the written word (no drift over a whole chapter).
 - AC3: A pronunciation entry for a word also covers its plural and possessive forms: an entry for "Weasley" covers "Weasleys", "Weasley's", "Weasley’s" and "Weasleys'", with the ending spoken as written. Otherwise whole words only: "Sam" does not change "Samuel", and "Weasleyish" is left alone.
 - AC4: A pronunciation entry no longer drops a sentence's natural pacing. The sentence keeps its emphasis and pauses, and the respelling is spoken in place of the written word. A respelling of several words is highlighted as the one written word.
+
+## NAR-7 Default voice
+Which voice reads, and how the better one arrives.
+- AC1: The HD voice is the default. A new install, and an install where the voice switch was never touched, reads with the HD voice. A user who turned it off keeps it off. If the app ever switched HD off itself after a crash, it stays off until the user turns it on.
+- AC2: With HD on and the voice not yet on the device, the app downloads it by itself, on Wi-Fi only unless the user allows cellular in reader settings. The download resumes after an interruption and shows its progress in reader settings. On cellular or offline it waits and says so, and starts when Wi-Fi returns.
+- AC3: Until the voice is installed, the Apple voice reads. When it is installed, the HD voice takes over at the next sentence or chapter start, never in the middle of a sentence, and narration does not stop to switch.
+- AC4: A user who cancels the download or deletes the voice is not downloaded to again until they turn HD on again.
+- AC5: If the HD voice cannot continue for any reason, including a stall of about 8 seconds, the Apple voice carries on from the word being read. Narration is never left silent.
+- AC6: With the screen locked or the app in the background, HD narration keeps going. The phone does not allow graphics-processor work from a background app, so the HD voice computes on the processor instead while the app is in the background, and returns to the graphics processor on return. If that cannot keep up, AC5 applies.

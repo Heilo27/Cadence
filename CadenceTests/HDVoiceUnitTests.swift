@@ -298,13 +298,52 @@ struct HDAudioValidatorTests {
 
 struct HDVoiceSettingsTests {
 
-    @Test func defaultsAreOffAndClean() {
+    @Test func defaultsAreOnAndClean() {
         let (d, cleanup) = freshDefaults(); defer { cleanup() }
         let s = HDVoiceSettings(defaults: d)
-        #expect(s.isEnabled == false)
+        #expect(s.isEnabled == true)             // TASK-017: HD is the default engine
         #expect(s.attemptDepth == 0)
         #expect(s.autoDisabledReason == nil)
         #expect(s.lastFailure == nil)
+        #expect(s.allowsCellularDownload == false)
+        #expect(s.isAutoDownloadPaused == false)
+    }
+
+    // The default-resolution matrix (NAR-7 AC1): unset / explicit on / explicit off / sentinel-disabled.
+    @Test func resolvedEnabledMatrix() {
+        #expect(HDVoiceSettings.resolvedEnabled(nil) == true)
+        #expect(HDVoiceSettings.resolvedEnabled(true) == true)
+        #expect(HDVoiceSettings.resolvedEnabled(false) == false)
+    }
+
+    @Test func explicitOnAndExplicitOffAreHonoured() {
+        let (d, cleanup) = freshDefaults(); defer { cleanup() }
+        d.set(true, forKey: HDVoiceSettings.enabledKey)
+        #expect(HDVoiceSettings(defaults: d).isEnabled == true)
+        d.set(false, forKey: HDVoiceSettings.enabledKey)
+        #expect(HDVoiceSettings(defaults: d).isEnabled == false)
+    }
+
+    @Test func crashWithTheSwitchNeverSetStillDisablesAndOutlastsTheDefault() {
+        let (d, cleanup) = freshDefaults(); defer { cleanup() }
+        let s = HDVoiceSettings(defaults: d)
+        #expect(s.isEnabled == true)             // unset means on ...
+        s.beginAttempt()                         // ... so a native call died while HD was on
+        let relaunch = HDVoiceSettings(defaults: d)
+        #expect(relaunch.recoverFromCrashIfNeeded() == true)
+        // the sentinel writes an EXPLICIT off: an unset key would resolve to on again
+        #expect(d.object(forKey: HDVoiceSettings.enabledKey) as? Bool == false)
+        #expect(relaunch.isEnabled == false)
+        #expect((relaunch.autoDisabledReason ?? "").contains("quit unexpectedly"))
+        #expect(HDVoiceSettings(defaults: d).isEnabled == false)     // still off on the next launch
+    }
+
+    @Test func turningHDOnClearsThePausedDownloadFlag() {
+        let (d, cleanup) = freshDefaults(); defer { cleanup() }
+        let s = HDVoiceSettings(defaults: d)
+        s.isAutoDownloadPaused = true
+        s.isEnabled = true
+        #expect(s.isAutoDownloadPaused == false)
     }
 
     @Test func settingsRoundTripThroughAFreshInstance() {
@@ -381,6 +420,7 @@ struct HDVoiceSettingsTests {
     @Test func staleCounterWithHDAlreadyOffResetsWithoutMessage() {
         let (d, cleanup) = freshDefaults(); defer { cleanup() }
         let s = HDVoiceSettings(defaults: d)
+        s.isEnabled = false                   // the user's explicit off (an unset switch now means on)
         s.beginAttempt()
         #expect(s.recoverFromCrashIfNeeded() == true)
         #expect(s.attemptDepth == 0)

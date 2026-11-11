@@ -15,8 +15,8 @@ enum VoiceGender: String, CaseIterable, Identifiable {
 /// The contract every text-to-speech backend fulfills. The reader talks only to
 /// this protocol, so the engine can be swapped without touching the UI. Current
 /// implementation: `AppleSpeechEngine` (AVSpeechSynthesizer + premium neural
-/// voices) and the opt-in `PocketSpeechEngine` (HD Voice, default OFF, falls back to
-/// Apple on any failure). An earlier HD engine (Kokoro) was retired after crashing.
+/// voices) and `PocketSpeechEngine` (HD Voice, the default once its model is installed;
+/// Apple narrates until then and takes over again on any HD failure). An earlier HD engine (Kokoro) was retired after crashing.
 @MainActor
 protocol SpeechEngine: AnyObject {
     var isAvailable: Bool { get }

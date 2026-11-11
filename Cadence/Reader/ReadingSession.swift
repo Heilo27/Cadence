@@ -100,20 +100,27 @@ final class ReadingSession {
         return "\(info?.name ?? "?") · \(info?.qualityLabel ?? "none") · \(neural) neural"
     }
 
-    // MARK: HD Voice (opt-in, default OFF)
+    // MARK: HD Voice (default engine, Apple until the model is installed)
     //
-    // With the setting off the session never touches any of this: `currentEngine`
-    // stays `appleEngine` and playback is exactly the Apple path. HD is chosen
-    // per `play()` (never mid-utterance), and any HD failure drops the session
+    // HD is chosen per `play()` (never mid-utterance) when it is on, installed and has not
+    // failed. With it off, not yet installed, or after a failure the session is exactly the
+    // Apple path. A model that finishes installing while Apple is narrating is loaded in the
+    // background and taken over at the next sentence boundary (`handleAppleSentenceBoundary`)
+    // or chapter boundary (`play()`), never mid-sentence. Any HD failure drops the session
     // back to Apple from the highlighted word instead of going silent.
 
-    /// Models on disk + download state. One instance shared with the settings sheet.
-    let hdStore = HDVoiceModelStore()
+    /// Models on disk + download state. The app-wide store, shared with the settings sheet
+    /// and the automatic downloader, so an install that finishes mid-read is seen here.
+    let hdStore: HDVoiceModelStore
     private let hdSettings = HDVoiceSettings()
     /// Built on first use; nil until HD is actually played.
     private var hdEngine: PocketSpeechEngine?
     /// Set once HD failed this session; cleared when the user switches HD back on.
     private var hdFellBack = false
+    /// HD is on but the model was not installed when Apple was chosen. Apple keeps the book
+    /// until the HD models are loaded (`PocketSpeechEngine.isWarm`), so the handover never waits
+    /// on a cold model load in the middle of a listen.
+    private var appleCoversUntilHDWarm = false
     /// The engine serving the current/last `play()`. All transport calls go here.
     private var currentEngine: SpeechEngine { didSet { publishPlaybackLoad() } }
 
@@ -147,7 +154,12 @@ final class ReadingSession {
         hdVoiceEnabled = enabled
         if enabled { hdFellBack = false }
         hdNotice = enabled ? nil : hdNotice
+        if !enabled {
+            appleCoversUntilHDWarm = false
+            if hdStore.isDownloading { hdStore.cancelDownload() }   // nobody is waiting for it now
+        }
         restartIfEngineChanges()
+        HDVoiceAutoDownloader.shared.evaluate()    // turning it on starts the download if it is missing
     }
 
     /// Remove the downloaded models. Playback continues on Apple if HD was active.
@@ -161,6 +173,7 @@ final class ReadingSession {
             hdEngine?.releaseModels()
         }
         hdStore.delete()
+        hdSettings.isAutoDownloadPaused = true   // deleting is a decision: do not fetch it again by itself
         if wasHD {
             currentEngine = appleEngine
             isPaused = false
@@ -172,6 +185,8 @@ final class ReadingSession {
     /// audio was running, continue from the same word on whichever engine now applies.
     private func restartIfEngineChanges() {
         let usesHD = currentEngine === hdEngine && hdEngine != nil
+        // Turning HD on with the models already installed takes over at once (the user asked);
+        // an install arriving by itself is handled at a boundary instead.
         guard usesHD != shouldUseHD else { return }
         currentEngine.stop()
         isPaused = false
@@ -179,7 +194,21 @@ final class ReadingSession {
     }
 
     private func selectEngine() -> SpeechEngine {
-        guard shouldUseHD else { return appleEngine }
+        guard shouldUseHD else {
+            // HD is wanted but still downloading: Apple narrates and the handover is armed.
+            if hdSettings.isEnabled, !hdFellBack, !hdStore.isInstalled { appleCoversUntilHDWarm = true }
+            return appleEngine
+        }
+        let hd = hdEngineInstance()
+        if appleCoversUntilHDWarm, !hd.isWarm {
+            hd.warmUp()                  // load in the background; the next boundary tries again
+            return appleEngine
+        }
+        appleCoversUntilHDWarm = false
+        return hd
+    }
+
+    private func hdEngineInstance() -> PocketSpeechEngine {
         if let hdEngine { return hdEngine }
         let hd = hdEngineFactory?(hdStore) ?? PocketSpeechEngine(
             synthesizer: FluidPocketSynthesizer(directory: hdStore.rootDirectory),
@@ -190,6 +219,19 @@ final class ReadingSession {
         return hd
     }
 
+    /// Apple just finished a sentence and the next one starts at `nextToken`. If the HD model has
+    /// arrived, hand over here: loading happens in the background first (Apple keeps talking), and
+    /// once loaded the next boundary switches. The cost is HD's first-sentence synthesis time as a
+    /// short gap, never a cut mid-sentence.
+    private func handleAppleSentenceBoundary(nextToken: Int) {
+        guard isPlaying, currentEngine === appleEngine, shouldUseHD else { return }
+        let hd = hdEngineInstance()
+        guard hd.isWarm else { hd.warmUp(); return }
+        NarrationTrace.shared.record("handover to HD at token \(nextToken)")
+        highlightedTokenIndex = nextToken
+        play()                           // selectEngine now returns HD; play() stops Apple first
+    }
+
     /// HD gave up (load/synthesis error, timeout, bad audio, output lost). Remember
     /// why, stop HD for the rest of this session, and carry on with Apple from the
     /// word the reader is on. Never silence.
@@ -198,6 +240,13 @@ final class ReadingSession {
         hdSettings.lastFailure = reason
         hdNotice = reason
         hdFellBack = true
+        appleCoversUntilHDWarm = false
+        guard currentEngine === hdEngine else {
+            // HD failed while warming up in the background and Apple is still narrating: free the
+            // models but leave the audio session (and the sentence in progress) alone.
+            hdEngine?.releaseModels()
+            return
+        }
         hdEngine?.deactivateAudioSession()   // stops HD and frees its models
         currentEngine = appleEngine
         isPaused = false
@@ -218,8 +267,11 @@ final class ReadingSession {
 
     init(book: Book, context: ModelContext, library: LibraryStore,
          notificationCenter: NotificationCenter = .default,
+         hdStore: HDVoiceModelStore = .shared,
          hdEngineFactory: ((HDVoiceModelStore) -> PocketSpeechEngine)? = nil) {
         self.book = book
+        self.hdStore = hdStore
+        hdStore.refresh()
         self.audioEvents = AudioSessionEventMonitor(center: notificationCenter)
         self.hdEngineFactory = hdEngineFactory
         self.context = context
@@ -301,6 +353,7 @@ final class ReadingSession {
         }
         wireCallbacks = (onWord, onFinish, onBegin)
         wire(appleEngine)
+        appleEngine.onSentenceFinished = { [weak self] next in self?.handleAppleSentenceBoundary(nextToken: next) }
 
         appleEngine.onFailure = { [weak self] reason in
             Log.reader.error("Apple engine failed: \(reason, privacy: .public)")

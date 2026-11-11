@@ -5,14 +5,20 @@ import FluidAudio
 /// Owns the HD Voice model files on disk: download, install check, delete.
 ///
 /// Files live in Application Support/HDVoice and are excluded from iCloud/device
-/// backup (they are re-downloadable and about 400 MB). Nothing here runs unless
-/// the user taps Download, and the network is only open for the duration of
-/// `download()`: `ModelHub.offlineMode` is turned off for that call and back on
-/// afterwards, so a missing file at synthesis time fails (and falls back) instead
-/// of silently downloading in the background.
+/// backup (they are re-downloadable and about 400 MB). Downloads start only from
+/// `HDVoiceAutoDownloader` (HD on, model missing, Wi-Fi) or the user's Download
+/// button, and the network is only open for the duration of `download()`:
+/// `ModelHub.offlineMode` is turned off for that call and back on afterwards, so a
+/// missing file at synthesis time fails (and falls back) instead of silently
+/// downloading mid-read.
+///
+/// One instance (`shared`) serves the app, so a download that finishes while a
+/// book is open is seen by that reader and by the settings sheet alike.
 @MainActor
 @Observable
 final class HDVoiceModelStore {
+
+    static let shared = HDVoiceModelStore()
 
     enum State: Equatable {
         case notInstalled

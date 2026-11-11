@@ -7,6 +7,7 @@ struct ReaderSettingsSheet: View {
     let session: ReadingSession
     @Environment(\.dismiss) private var dismiss
     @State private var hdVoiceDeletion = PendingConfirmation<Void>()
+    @AppStorage(HDVoiceSettings.cellularDownloadKey) private var allowCellularDownload = false
 
     var body: some View {
         NavigationStack {
@@ -128,11 +129,12 @@ struct ReaderSettingsSheet: View {
         }
     }
 
-    // MARK: HD Voice (experimental, opt-in)
+    // MARK: HD Voice (default engine; downloads itself on Wi-Fi)
 
     @ViewBuilder
     private var hdVoiceSection: some View {
         let store = session.hdStore
+        let downloader = HDVoiceAutoDownloader.shared
         Section {
             Toggle("HD Voice", isOn: Binding(
                 get: { session.hdVoiceEnabled },
@@ -155,23 +157,31 @@ struct ReaderSettingsSheet: View {
                             Text("Downloading… \(Int((fraction * 100).rounded()))%")
                                 .font(.caption).foregroundStyle(.secondary)
                             Spacer()
-                            Button("Cancel") { store.cancelDownload() }
+                            Button("Cancel") { downloader.userCancelledDownload() }
                                 .buttonStyle(.borderless).font(.caption)
                         }
                     }
                 case .failed(let message):
                     Text("Download failed: \(message)")
                         .font(.caption).foregroundStyle(.orange)
-                    Button("Try again") { store.startDownload() }
+                    Button("Try again") { downloader.userStartedDownload() }
                 case .notInstalled:
-                    Button {
-                        store.startDownload()
-                    } label: {
-                        Label("Download HD voice (~400 MB)", systemImage: "arrow.down.circle")
+                    if downloader.isWaitingForNetwork {
+                        Label(allowCellularDownload ? "Waiting for a connection to download…"
+                                                    : "Waiting for Wi-Fi to download…",
+                              systemImage: "wifi")
+                            .font(.subheadline).foregroundStyle(.secondary)
                     }
-                    Text("Until the download finishes, Cadence keeps using the standard voice.")
+                    Button {
+                        downloader.userStartedDownload()
+                    } label: {
+                        Label("Download HD voice now (~400 MB)", systemImage: "arrow.down.circle")
+                    }
+                    Text("Until the download finishes, Cadence reads with the standard voice, then switches to HD without stopping.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                Toggle("Download over cellular", isOn: $allowCellularDownload)
+                    .onChange(of: allowCellularDownload) { downloader.evaluate() }
             }
 
             if store.isInstalled || store.isDownloading {
@@ -192,16 +202,16 @@ struct ReaderSettingsSheet: View {
                     }
                     Button("Cancel", role: .cancel) { hdVoiceDeletion.cancel() }
                 } message: { _ in
-                    Text("This removes the ~400 MB download. Cadence uses the standard voice until you download it again.")
+                    Text("This removes the ~400 MB download and stops it downloading again by itself. Cadence uses the standard voice until you download it again.")
                 }
             }
 
-            Text("Experimental. A more natural on-device voice that takes about 400 MB and more battery, and may need a moment to start. If it ever has a problem, Cadence switches back to the standard voice automatically.")
+            Text("A more natural on-device voice. It takes about 400 MB, downloads by itself on Wi-Fi, uses more battery, and may need a moment to start. If it ever has a problem, Cadence switches back to the standard voice automatically.")
                 .font(.caption).foregroundStyle(.secondary)
             Text("Voice model: Kyutai Pocket TTS (CC-BY-4.0, huggingface.co/kyutai/pocket-tts). Runtime: FluidAudio (Apache-2.0). Voices: public-domain LibriVox recordings (CC0).")
                 .font(.caption2).foregroundStyle(.secondary)
         } header: {
-            Text("HD Voice (experimental)")
+            Text("HD Voice")
         }
     }
 

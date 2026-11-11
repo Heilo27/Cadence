@@ -1,6 +1,7 @@
 import Foundation
+import UIKit
 
-/// The opt-in HD engine: Kyutai Pocket TTS audio played through `HDAudioOutput`,
+/// The HD engine (the default voice once its model is installed): Kyutai Pocket TTS audio played through `HDAudioOutput`,
 /// with word highlighting driven by how many frames have really been played.
 ///
 /// Contract with the rest of the app:
@@ -65,6 +66,13 @@ final class PocketSpeechEngine: SpeechEngine {
     private let config: Configuration
     private let sampleRate: Double
 
+    /// True once the models are loaded, so the next `speak` starts without the load wait.
+    private(set) var isWarm = false
+    /// Removes its observers when the engine goes away (a MainActor class cannot touch its own state in `deinit`).
+    private let lifecycleObservers: ObserverBag
+    private let notificationCenter: NotificationCenter
+    private var warmTask: Task<Void, Never>?
+
     private var runID = 0
     private var failed = false
     private var producerTask: Task<Void, Never>?
@@ -80,16 +88,42 @@ final class PocketSpeechEngine: SpeechEngine {
     private var didBegin = false
     private var rate = 1.0
 
+    /// `isInBackground` answers where the app is right now; `notificationCenter` delivers the
+    /// transitions. Both are injectable so the placement policy is testable without a device.
     init(synthesizer: PocketSynthesizing, aligner: WordAligning?, output: HDAudioOutput,
-         configuration: Configuration = Configuration()) {
+         configuration: Configuration = Configuration(),
+         notificationCenter: NotificationCenter = .default,
+         isInBackground: @MainActor () -> Bool = { UIApplication.shared.applicationState == .background }) {
         self.synthesizer = synthesizer
         self.aligner = aligner
         self.output = output
         self.config = configuration
+        self.notificationCenter = notificationCenter
+        self.lifecycleObservers = ObserverBag(center: notificationCenter)
         self.sampleRate = synthesizer.sampleRate
         output.onError = { [weak self] reason in
             guard let self else { return }
             self.fail(run: self.runID, reason: reason)
+        }
+        synthesizer.setPlacement(.forApp(inBackground: isInBackground()))
+        observePlacement()
+    }
+
+    /// iOS refuses GPU work from a backgrounded app (`HDComputePlacement`), so the models move to
+    /// the CPU the moment the app leaves the foreground, ahead of the lock-screen sentences, and
+    /// back when it returns. The lookahead audio already queued covers the swap.
+    private func observePlacement() {
+        let transitions: [(Notification.Name, HDComputePlacement)] = [
+            (UIApplication.didEnterBackgroundNotification, .cpuOnly),
+            (UIApplication.willEnterForegroundNotification, .gpu),
+        ]
+        for (name, placement) in transitions {
+            lifecycleObservers.add(notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [synthesizer] _ in
+                synthesizer.setPlacement(placement)
+                MainActor.assumeIsolated {
+                    NarrationTrace.shared.record("hd placement \(placement)")
+                }
+            })
         }
     }
 
@@ -146,11 +180,41 @@ final class PocketSpeechEngine: SpeechEngine {
         teardown()
     }
 
+    /// Loads the models without opening the audio output or touching the audio session, so it
+    /// is safe while the Apple voice is speaking. A failure is reported through `onFailure`
+    /// (once), never swallowed. No-op when already warm or loading.
+    func warmUp() {
+        guard !isWarm, warmTask == nil else { return }
+        let synth = synthesizer
+        let timeout = config.prepareTimeout
+        NarrationTrace.shared.record("hd warm-up begin")
+        warmTask = Task { [weak self] in
+            do {
+                try await withFirstResult(timeout: timeout) { try await synth.prepare() }
+                guard let self, self.warmTask != nil else { return }
+                self.isWarm = true
+                self.warmTask = nil
+                NarrationTrace.shared.record("hd warm-up done")
+            } catch is CancellationError {
+                self?.warmTask = nil
+            } catch {
+                guard let self, self.warmTask != nil else { return }
+                self.warmTask = nil
+                Log.speech.error("HD.warmUp failed: \(error.localizedDescription, privacy: .public)")
+                NarrationTrace.shared.record("hd warm-up fail: \(error)")
+                self.onFailure?("HD Voice: \(error)")
+            }
+        }
+    }
+
     /// Stop and free the ~400 MB of models, but leave the shared audio session alone.
     /// Used when HD is not the engine in use (e.g. its voice was deleted while Apple is
     /// speaking): deactivating the session there would cut the other engine off.
     func releaseModels() {
         stop()
+        warmTask?.cancel()
+        warmTask = nil
+        isWarm = false
         let synth = synthesizer
         Task { await synth.shutdown() }
     }
@@ -170,6 +234,7 @@ final class PocketSpeechEngine: SpeechEngine {
             output.setPlaybackRate(rate)
             let synth = synthesizer
             try await withFirstResult(timeout: config.prepareTimeout) { try await synth.prepare() }
+            isWarm = true
             guard isCurrent(run) else { return }
 
             for sentence in sentences {
@@ -398,4 +463,14 @@ final class PocketSpeechEngine: SpeechEngine {
             return TimedToken(text: spokenWords[i] ?? token.text, pauseAfter: weight)
         }
     }
+}
+
+/// Owns notification observers and removes them on deinit, from any isolation.
+private final class ObserverBag: @unchecked Sendable {
+    private let center: NotificationCenter
+    private let lock = NSLock()
+    private var observers: [NSObjectProtocol] = []
+    init(center: NotificationCenter) { self.center = center }
+    func add(_ observer: NSObjectProtocol) { lock.withLock { observers.append(observer) } }
+    deinit { for o in observers { center.removeObserver(o) } }
 }
