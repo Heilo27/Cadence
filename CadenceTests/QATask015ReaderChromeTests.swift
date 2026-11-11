@@ -490,3 +490,177 @@ struct QATask015ReaderChromeTests {
         #expect(!m.isShown)
     }
 }
+
+/// TASK-015 re-verify (Worf, after fix 44801db): the lifetime of the fling-catch flag and the
+/// playback-error hold (FRD-reader RDR-1 AC2, AC7). Expected values are literals; times are offsets
+/// from an injected `t0`.
+@MainActor
+struct QATask015FixReverifyTests {
+    private let t0 = ContinuousClock.now
+    private func at(_ ms: Int) -> ContinuousClock.Instant { t0 + .milliseconds(ms) }
+
+    private func idleHidden() -> ReaderChromeModel {
+        let m = ReaderChromeModel()
+        m.contentAppeared(now: t0)
+        m.idleElapsed(now: at(3000))
+        return m
+    }
+
+    /// Fling coasting at 4000, finger catches it at 4500 and rests there until it lifts at `liftMs`.
+    private func caughtFlingLiftedAt(_ liftMs: Int) -> ReaderChromeModel {
+        let m = idleHidden()
+        m.scrollPhaseChanged(from: .interacting, to: .decelerating, now: at(4000))
+        m.scrollPhaseChanged(from: .decelerating, to: .tracking, now: at(4500))
+        m.scrollPhaseChanged(from: .tracking, to: .idle, now: at(liftMs))
+        return m
+    }
+
+    // MARK: AC2 fling-catch flag lifetime
+
+    /// OC-015-33 · AC2 · class:boundary
+    /// Given a fling was caught, the finger rested 500 ms and lifted at 5000 (the tap, if any, is
+    /// reported just after the lift), when a tap arrives 100 ms after the lift, then it is ignored:
+    /// the lift hands the flag over to the 300 ms quiet window.
+    /// Red if: the `.idle` handoff (`if touchStoppedFling { lastMotion = now }`) is removed, because
+    /// the catch stamped motion at 4500, 600 ms before this tap.
+    @Test func tapJustAfterTheCatchingFingerLiftsIsStillPartOfTheCatch() {
+        let m = caughtFlingLiftedAt(5000)
+        let outcome = m.tap(onText: true, now: at(5100))
+        #expect(outcome == .ignored)
+        #expect(!outcome.seeks)
+        #expect(!m.isShown)
+    }
+
+    /// OC-015-34 · AC2/AC3 · class:boundary
+    /// Given the same caught fling lifted at 5000, when the reader taps 299 ms later it is ignored,
+    /// and when they tap 301 ms later (a different model) it reveals the bars without seeking.
+    /// Red if: the flag outlives the lift (301 ms case swallowed) or the handoff is dropped (299 ms
+    /// case reveals).
+    @Test func deliberateTapOutsideTheQuietWindowAfterACaughtFlingReveals() {
+        let early = caughtFlingLiftedAt(5000)
+        #expect(early.tap(onText: false, now: at(5299)) == .ignored)
+        #expect(!early.isShown)
+
+        let late = caughtFlingLiftedAt(5000)
+        let outcome = late.tap(onText: true, now: at(5301))
+        #expect(outcome == .revealed)
+        #expect(!outcome.seeks)
+        #expect(late.isShown)
+    }
+
+    /// OC-015-35 · AC2 · class:negative
+    /// Given a fling was caught and the finger is still down, when the tap arrives 5 s into the hold
+    /// (no lift reported yet), then it is the stopping touch and is ignored, and the very next tap
+    /// 2 s later reveals.
+    /// Red if: the flag is cleared while the finger is still down (tracking).
+    @Test func touchThatStoppedAFlingStaysIgnoredForAsLongAsTheFingerIsDown() {
+        let m = idleHidden()
+        m.scrollPhaseChanged(from: .interacting, to: .decelerating, now: at(4000))
+        m.scrollPhaseChanged(from: .decelerating, to: .tracking, now: at(4500))
+        #expect(m.tap(onText: false, now: at(9500)) == .ignored)
+        #expect(!m.isShown)
+        m.scrollPhaseChanged(from: .tracking, to: .idle, now: at(9510))
+        #expect(m.tap(onText: false, now: at(11_500)) == .revealed)
+        #expect(m.isShown)
+    }
+
+    /// OC-015-41 · AC2 · class:boundary
+    /// Given a fling was caught (tracking, no lift ever reported), when the stopping tap is ignored
+    /// at 4600 and a second tap arrives at 9000, then the second tap reveals with no seek: the flag
+    /// is one-shot, so a lost phase callback can never leave the page unrevealable.
+    /// Red if: a tap no longer spends the fling-stop flag.
+    @Test func flingStopFlagIsSpentByTheTapItSwallowed() {
+        let m = idleHidden()
+        m.scrollPhaseChanged(from: .interacting, to: .decelerating, now: at(4000))
+        m.scrollPhaseChanged(from: .decelerating, to: .tracking, now: at(4500))
+        #expect(m.tap(onText: true, now: at(4600)) == .ignored)
+        #expect(!m.isShown)
+        #expect(m.tap(onText: true, now: at(9000)) == .revealed)
+        #expect(m.isShown)
+    }
+
+    /// OC-015-36 · AC2/AC3 · class:negative
+    /// Given a caught fling that became a drag and rested (decelerating, tracking, interacting, idle),
+    /// when a tap arrives 100 ms after the rest it is ignored (ordinary quiet window) and 400 ms
+    /// after it reveals.
+    /// Red if: a drag-after-catch stops stamping motion at rest.
+    @Test func caughtFlingThatBecameADragQuietsOnlyTheOrdinaryWindow() {
+        func model() -> ReaderChromeModel {
+            let m = idleHidden()
+            m.scrollPhaseChanged(from: .interacting, to: .decelerating, now: at(4000))
+            m.scrollPhaseChanged(from: .decelerating, to: .tracking, now: at(4500))
+            m.scrollPhaseChanged(from: .tracking, to: .interacting, now: at(4520))
+            m.scrollPhaseChanged(from: .interacting, to: .idle, now: at(6000))
+            return m
+        }
+        let early = model()
+        #expect(early.tap(onText: false, now: at(6100)) == .ignored)
+        #expect(!early.isShown)
+        let late = model()
+        #expect(late.tap(onText: false, now: at(6400)) == .revealed)
+        #expect(late.isShown)
+    }
+
+    // MARK: AC7 playback error hold
+
+    /// OC-015-37 · AC7 · class:negative
+    /// Given an error held the bars and a tap dismissed them, when the error then clears, then the
+    /// bars stay hidden (clearing must not reveal) and nothing is left holding or counting.
+    /// Red if: playbackErrorChanged(present: false) reveals, or errorHeld survives the tap.
+    @Test func errorClearingAfterDismissDoesNotBringTheBarsBack() {
+        let m = idleHidden()
+        m.playbackErrorChanged(present: true, now: at(5000))
+        #expect(m.tap(onText: false, now: at(8000)) == .hid(seeks: false))
+        m.playbackErrorChanged(present: false, now: at(9000))
+        #expect(!m.isShown)
+        #expect(!m.errorHeld)
+        #expect(m.idleDeadline == nil)
+    }
+
+    /// OC-015-38 · AC7 · class:happy
+    /// Given the reader dismissed an error by tapping, when a DIFFERENT error replaces it, then the
+    /// bars come up and are held again; the persistent-error path is never a stuck state because one
+    /// tap releases it.
+    /// Red if: a new error after dismissal does not reveal or hold, or a tap cannot release it.
+    @Test func aNewErrorAfterDismissalRevealsAndHoldsAgainAndOneTapReleasesIt() {
+        let m = idleHidden()
+        m.playbackErrorChanged(present: true, now: at(5000))
+        _ = m.tap(onText: false, now: at(6000))
+        m.playbackErrorChanged(present: true, now: at(20_000))
+        #expect(m.isShown)
+        #expect(m.idleDeadline == nil)
+        m.idleElapsed(now: at(90_000))
+        #expect(m.isShown)
+        #expect(m.tap(onText: false, now: at(91_000)) == .hid(seeks: false))
+        #expect(!m.isShown)
+        #expect(!m.errorHeld)
+    }
+
+    /// OC-015-39 · AC7 · class:boundary
+    /// Given bars up with the countdown running (deadline 3000), when an error appears at 1000, then
+    /// the countdown is cancelled (deadline nil) and the stale wake at 3000 does not hide the bars.
+    /// Red if: the error does not clear the armed deadline.
+    @Test func errorAppearingWhileTheCountdownRunsCancelsIt() {
+        let m = ReaderChromeModel()
+        m.contentAppeared(now: t0)
+        m.playbackErrorChanged(present: true, now: at(1000))
+        #expect(m.idleDeadline == nil)
+        m.idleElapsed(now: at(3000))
+        #expect(m.isShown)
+    }
+
+    /// OC-015-40 · AC7/AC5 · class:negative
+    /// Given VoiceOver is running, when an error appears and a tap lands on text, then the bars stay
+    /// up and the tap seeks only (the error hold must not change the VoiceOver rule).
+    /// Red if: the error hold lets a VoiceOver tap hide the bars.
+    @Test func errorHoldDoesNotChangeTheVoiceOverTapRule() {
+        let m = ReaderChromeModel()
+        m.contentAppeared(now: t0)
+        m.setVoiceOverRunning(true, now: at(500))
+        m.playbackErrorChanged(present: true, now: at(1000))
+        let outcome = m.tap(onText: true, now: at(2000))
+        #expect(outcome == .seekOnly)
+        #expect(outcome.seeks)
+        #expect(m.isShown)
+    }
+}
