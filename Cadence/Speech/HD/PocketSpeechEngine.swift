@@ -89,7 +89,7 @@ final class PocketSpeechEngine: SpeechEngine {
         self.sampleRate = synthesizer.sampleRate
         output.onError = { [weak self] reason in
             guard let self else { return }
-            self.fail(run: self.runID, reason: reason)
+            self.fail(run: self.runID, reason: reason, trace: "audio output error")
         }
     }
 
@@ -118,6 +118,7 @@ final class PocketSpeechEngine: SpeechEngine {
         self.rate = rate
         isSpeaking = true
         Log.speech.notice("HD.stream: \(sentences.count) sentences from token \(startTokenIndex), rate=\(rate)")
+        NarrationTrace.shared.record("hd speak sentences=\(sentences.count) rate=\(rate)")
 
         let voice = HDVoiceSettings.voice(for: gender)
         producerTask = Task { [weak self] in
@@ -129,11 +130,13 @@ final class PocketSpeechEngine: SpeechEngine {
     }
 
     func pause() {
+        NarrationTrace.shared.record("hd pause played=\(output.playedFrames) scheduled=\(scheduledFrames)")
         isPaused = true
         output.pause()
     }
 
     func resume() {
+        NarrationTrace.shared.record("hd resume")
         isPaused = false
         output.resume()
     }
@@ -180,7 +183,7 @@ final class PocketSpeechEngine: SpeechEngine {
         } catch is CancellationError {
             return
         } catch {
-            fail(run: run, reason: "HD Voice: \(error)")
+            fail(run: run, reason: "HD Voice: \(error)", trace: NarrationTrace.describe(error))
         }
     }
 
@@ -217,6 +220,7 @@ final class PocketSpeechEngine: SpeechEngine {
         let synth = synthesizer
         let sr = sampleRate
         var audio: [Float] = []
+        let startedSynthesis = ContinuousClock.now
         // The voice speaks honorifics as words ("Mr." -> "Mister"), from the same table as the
         // system voice. The highlight stays on the written words (`tokens`).
         let spoken = SpokenForms.plain(layout: sentence.layout, entries: [], honorifics: true)
@@ -248,6 +252,12 @@ final class PocketSpeechEngine: SpeechEngine {
             }
         }
         audio.append(contentsOf: Self.silence(Self.gap(after: sentence.pauseAfter), rate: sr))
+        // Throughput evidence for a locked run: synthesis slower than the audio it makes is an underrun.
+        let spent = startedSynthesis.duration(to: .now)
+        let spentSeconds = Double(spent.components.seconds) + Double(spent.components.attoseconds) / 1e18
+        NarrationTrace.shared.record(String(format: "hd planned synth=%.1fs audio=%.1fs lead=%.1fs", spentSeconds,
+                                            Double(audio.count) / sr,
+                                            Double(scheduledFrames - output.playedFrames) / sr))
         return PlannedSentence(samples: audio, words: words)
     }
 
@@ -283,6 +293,7 @@ final class PocketSpeechEngine: SpeechEngine {
     private func display(run: Int) async {
         var lastPlayed = -1
         var lastProgress = ContinuousClock.now
+        var underrunReported = false
         while isCurrent(run) {
             try? await Task.sleep(for: config.tick)
             guard isCurrent(run) else { return }
@@ -302,11 +313,18 @@ final class PocketSpeechEngine: SpeechEngine {
                 return
             }
 
+            // Everything queued has played and the producer has not delivered more: the listener hears a gap.
+            let starved = didBegin && !producerDone && !isPaused && played >= scheduledFrames
+            if starved != underrunReported {
+                underrunReported = starved
+                NarrationTrace.shared.record(starved ? "hd underrun: playback is waiting on synthesis" : "hd underrun over")
+            }
+
             if played != lastPlayed || isPaused || scheduledFrames <= played {
                 lastPlayed = played
                 lastProgress = .now
             } else if ContinuousClock.now - lastProgress > .seconds(config.stallLimit) {
-                fail(run: run, reason: "HD Voice: playback stalled.")
+                fail(run: run, reason: "HD Voice: playback stalled.", trace: "playback stalled")
                 return
             }
         }
@@ -318,15 +336,18 @@ final class PocketSpeechEngine: SpeechEngine {
 
     private func finish(run: Int) {
         guard run == runID, !failed else { return }
+        NarrationTrace.shared.record("hd finish chapter")
         teardown()
         onFinishChapter?()
     }
 
-    /// Reports failure at most once per run, after tearing the run down.
-    private func fail(run: Int, reason: String) {
+    /// Reports failure at most once per run, after tearing the run down. `reason` goes to the
+    /// user and the OS log; the trace gets only `trace` (an error type/code, never error text).
+    private func fail(run: Int, reason: String, trace: String) {
         guard run == runID, !failed, isSpeaking else { return }
         failed = true
         Log.speech.error("HD.fail: \(reason, privacy: .public)")
+        NarrationTrace.shared.record("hd fail: \(trace)")
         teardown()
         onFailure?(reason)
     }

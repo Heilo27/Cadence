@@ -344,6 +344,7 @@ final class AVAudioEngineHDOutput: HDAudioOutput {
             } else {
                 cancelRestartRetry()
                 needsRebuild = false
+                NarrationTrace.shared.record("hd.output engine would not restart: \(error.localizedDescription)")
                 onError?("Audio engine would not restart: \(error.localizedDescription)")
             }
             return
@@ -359,6 +360,7 @@ final class AVAudioEngineHDOutput: HDAudioOutput {
             playing = true
         }
         Log.speech.notice("HD.output: engine rebuilt at frame \(resumeAt)")
+        NarrationTrace.shared.record("hd.output engine rebuilt at frame \(resumeAt)")
     }
 
     private func scheduleRestartRetry() {
@@ -402,6 +404,7 @@ final class AVAudioEngineHDOutput: HDAudioOutput {
             let epoch = MainActor.assumeIsolated { self?.stopEpoch }
             Task { @MainActor in
                 guard let self, self.stopEpoch == epoch else { return }
+                NarrationTrace.shared.record("hd.output engine configuration change")
                 self.rebuildEngine()
             }
         })
@@ -418,6 +421,7 @@ final class AVAudioEngineHDOutput: HDAudioOutput {
 
     private func interruptionChanged(began: Bool) {
         interrupted = began
+        NarrationTrace.shared.record(began ? "hd.output interruption began" : "hd.output interruption ended")
         // Whatever refusals came before, the interruption changes what the system will allow: the
         // next refusal starts a fresh window.
         firstRefusal = nil
