@@ -708,8 +708,11 @@ final class ReadingSession {
 
     /// The reader scrolled while narration is stopped: remember the top visible word, so closing
     /// the book keeps the place and Play resumes from it. While playing, the spoken word owns the position.
+    /// A scroll is the latest action, so it also drops a paused buffer: Play starts at the scrolled word,
+    /// not at the stale spot narration was paused on (same rule as `seekToWord`).
     func noteSilentScroll(toWord word: Int) {
         guard !isPlaying else { return }
+        isPaused = false
         highlightedTokenIndex = ReadingPosition.clampedWordIndex(word, wordCount: currentChapter?.words.count ?? 0)
         saveProgress(throttled: false)
     }

@@ -1,7 +1,7 @@
 # FRD: Reader
 
 What the reader sees and touches. Rules are in product terms; how they are built is in DEV-NOTES.md.
-Sources: TASK-015.
+Sources: TASK-015, TASK-019.
 
 ## RDR-1 Reader bars
 The top bar and the playback bar get out of the way while reading and come back only when the reader asks. Scrolling never asks.
@@ -12,3 +12,11 @@ The top bar and the playback bar get out of the way while reading and come back 
 - AC5: With VoiceOver running the bars never fade, so every control stays reachable. A tap on text then only moves playback; it never hides the bars.
 - AC6: The status bar follows the bars.
 - AC7: A playback error is shown in the playback bar, so when one appears (or a different one replaces it) the bars come up and stay up. They stay until the error clears or the reader dismisses it by tapping the page to hide the bars; after either, the 3 seconds start again. Dismissing does not clear the error: the next tap that shows the bars shows it again, and the bars fade after 3 seconds as usual.
+
+## RDR-2 Reading position
+The book remembers one place, and it is wherever the reader last was: the word being spoken, or the word at the top of the page when they read by sight. Whichever happened last wins.
+- AC1: Reading by sight saves the place. After scrolling with narration stopped and letting the page rest for a moment, closing the book (or leaving the app, or it being killed) and opening it again shows the same word at the top of the page, within one line. The place is the word at the top, not the start of its paragraph.
+- AC2: Play starts from that place. After scrolling, Play starts at the word now at the top of the page, even if narration had been paused somewhere else before the scroll. Tapping a word still starts from that word.
+- AC3: The place is in its own chapter. A place in a later chapter reopens on that chapter, at that word; changing chapter opens the new chapter at its start.
+- AC4: There is one stored place. Narration and reading by sight share it, so there is no separate "scroll position" that can disagree with where Play would start. While narration is playing, the spoken word owns the place and scrolling does not change it.
+- AC5: A tap that moves nothing never changes the place: showing or hiding the bars, or a paused narration waiting to resume, is left as it was.
