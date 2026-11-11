@@ -49,7 +49,11 @@ final class ReaderChromeModel {
     private(set) var idleToken = 0
 
     private(set) var voiceOverRunning = false
+    /// A sheet, confirmation dialog or menu opened from the reader is up. One flag for all of them:
+    /// they hold the bars the same way.
     private(set) var sheetPresented = false
+    /// A playback error is showing in the playback bar and the user has not dismissed it.
+    private(set) var errorHeld = false
 
     /// The user's finger is moving the page, or the page is coasting after a fling.
     private var inMotion = false
@@ -75,10 +79,19 @@ final class ReaderChromeModel {
         armIdle(now: now)
     }
 
-    /// The settings or chapters sheet opened or closed. No fade while one is open; closing restarts
-    /// the countdown.
+    /// A sheet (settings, chapters) or a dialog or menu from a bar (speed, voice) opened or closed. No
+    /// fade while one is open; closing restarts the countdown.
     func setSheetPresented(_ presented: Bool, now: ContinuousClock.Instant) {
         sheetPresented = presented
+        armIdle(now: now)
+    }
+
+    /// The playback error appeared, changed or cleared. A new error brings the bars up and holds them
+    /// there, because the error is shown in the playback bar. It clears when the error clears or when
+    /// the user hides the bars with a tap (their dismissal); then the countdown starts again.
+    func playbackErrorChanged(present: Bool, now: ContinuousClock.Instant) {
+        errorHeld = present
+        if present { visible = true }
         armIdle(now: now)
     }
 
@@ -103,6 +116,8 @@ final class ReaderChromeModel {
         case .interacting, .decelerating:
             inMotion = true
             lastMotion = now
+            // The touch that caught a fling turned into a drag: it was a scroll, never a tap.
+            touchStoppedFling = false
         case .tracking:
             // Finger down. If the page was coasting, this touch is stopping it.
             touchStoppedFling = (old == .decelerating)
@@ -110,6 +125,10 @@ final class ReaderChromeModel {
             inMotion = false
         case .idle:
             if old == .interacting || old == .decelerating { lastMotion = now }
+            // The touch that caught a fling has lifted. The tap it may produce can arrive just after
+            // this, so hand the flag over to the quiet window; it must not outlive the touch.
+            if touchStoppedFling { lastMotion = now }
+            touchStoppedFling = false
             inMotion = false
         case .animating:
             // Programmatic (auto-follow while narrating): not the user, nothing to guard.
@@ -134,6 +153,7 @@ final class ReaderChromeModel {
 
         if visible {
             visible = false
+            errorHeld = false
             idleDeadline = nil
             idleToken += 1
             return .hid(seeks: onText)
@@ -147,7 +167,7 @@ final class ReaderChromeModel {
 
     /// Restart the countdown when the bars are up and nothing holds them there; clear it otherwise.
     private func armIdle(now: ContinuousClock.Instant) {
-        if visible, !voiceOverRunning, !sheetPresented {
+        if visible, !voiceOverRunning, !sheetPresented, !errorHeld {
             idleDeadline = now + Self.idleDelay
         } else {
             idleDeadline = nil

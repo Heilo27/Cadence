@@ -6,6 +6,10 @@ import SwiftUI
 struct PlaybackBar: View {
     @Bindable var session: ReadingSession
     @State private var showSpeed = false
+    @State private var showVoice = false
+    /// Told whenever one of this bar's dialogs opens or closes, so the reader can keep the bars up
+    /// while it is open (ReaderChromeModel.setSheetPresented).
+    var onDialogPresentedChange: (Bool) -> Void = { _ in }
 
     /// Speeds offered here and for the Library Settings default (one list).
     static let speedChoices: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
@@ -70,13 +74,9 @@ struct PlaybackBar: View {
                 }
                 .accessibilityLabel(playAccessibilityLabel)
 
-                Menu {
-                    Picker("Voice", selection: Binding(
-                        get: { session.voiceGender },
-                        set: { session.setVoice($0) })) {
-                        ForEach(VoiceGender.allCases) { Text($0.displayName).tag($0) }
-                    }
-                } label: {
+                // A dialog like the speed picker (not a Menu): SwiftUI does not say when a Menu is
+                // open, and the bars must not fade behind an open choice.
+                Button { showVoice = true } label: {
                     Image(systemName: "waveform").font(.title3)
                         .frame(width: 40)
                 }
@@ -94,6 +94,12 @@ struct PlaybackBar: View {
         .padding(.horizontal, 8)
         .animation(.easeInOut(duration: 0.2), value: session.playbackPhase)
         .animation(.easeInOut(duration: 0.2), value: session.playbackError)
+        .onChange(of: showSpeed || showVoice) { _, presented in onDialogPresentedChange(presented) }
+        .confirmationDialog("Voice", isPresented: $showVoice, titleVisibility: .visible) {
+            ForEach(VoiceGender.allCases) { gender in
+                Button(gender.displayName) { session.setVoice(gender) }
+            }
+        }
         .confirmationDialog("Reading Speed", isPresented: $showSpeed, titleVisibility: .visible) {
             ForEach(rates, id: \.self) { rate in
                 Button(rateLabel(rate)) { session.setSpeechRate(rate) }

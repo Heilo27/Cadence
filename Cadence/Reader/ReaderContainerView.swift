@@ -82,6 +82,8 @@ private struct ReaderContentView: View {
     let onDismiss: () -> Void
 
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverRunning
+    /// The playback bar's speed or voice dialog is open.
+    @State private var barDialogPresented = false
 
     var body: some View {
         if session.isLoading {
@@ -125,7 +127,7 @@ private struct ReaderContentView: View {
                         .padding(.top, 4)
                     #endif
                     Spacer()
-                    fading(PlaybackBar(session: session))
+                    fading(PlaybackBar(session: session, onDialogPresentedChange: { barDialogPresented = $0 }))
                 }
             }
             .onAppear { chrome.contentAppeared(now: .now) }
@@ -136,8 +138,13 @@ private struct ReaderContentView: View {
                 do { try await ContinuousClock().sleep(until: deadline) } catch { return }
                 withAnimation(Self.fade) { chrome.idleElapsed(now: .now) }
             }
-            .onChange(of: showSettings || showChapters, initial: true) { _, presented in
+            // Sheets and the bar's dialogs hold the bars up the same way: one rule in the model.
+            .onChange(of: showSettings || showChapters || barDialogPresented, initial: true) { _, presented in
                 chrome.setSheetPresented(presented, now: .now)
+            }
+            // A playback error shows in the playback bar: bring the bars up and keep them up.
+            .onChange(of: session.playbackError, initial: true) { _, error in
+                withAnimation(Self.fade) { chrome.playbackErrorChanged(present: error != nil, now: .now) }
             }
             .onChange(of: voiceOverRunning, initial: true) { _, running in
                 chrome.setVoiceOverRunning(running, now: .now)
