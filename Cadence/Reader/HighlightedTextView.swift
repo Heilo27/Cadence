@@ -18,6 +18,9 @@ struct HighlightedTextView: View {
     /// Called (debounced) with the first word of the top visible paragraph after the reader scrolls
     /// while narration is stopped, so the place survives closing the book.
     var onVisibleTopWord: ((Int) -> Void)?
+    /// Called on every scroll phase change (finger down, drag, fling, stop), so the reader chrome can
+    /// tell a tap from the touches that belong to a scroll.
+    var onScrollPhaseChange: ((ScrollPhase, ScrollPhase) -> Void)?
 
     /// Top visible paragraph id, driven by the scroll view.
     @State private var topParagraphID: Int?
@@ -49,6 +52,7 @@ struct HighlightedTextView: View {
                 .padding(.vertical, 32)
             }
             .scrollPosition(id: $topParagraphID, anchor: .top)
+            .onScrollPhaseChange { old, new in onScrollPhaseChange?(old, new) }
             .task(id: topParagraphID) {
                 guard let id = topParagraphID, let report = onVisibleTopWord else { return }
                 try? await Task.sleep(for: Self.scrollReportDelay)
