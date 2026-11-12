@@ -90,13 +90,16 @@ final class ReadingSession {
     var naturalReadingAvailable: Bool { enricher.isModelAvailable }
 
 
-    /// Live voice diagnostic for the DEBUG badge: the resolved voice name +
-    /// quality, plus how many neural voices are installed. Tells us at a glance
-    /// whether the premium voice is actually being used.
+    /// Live voice diagnostic for the DEBUG badge: the engine actually speaking. "HD (Pocket)" while HD
+    /// is; otherwise the Apple voice's resolved name + quality and how many neural voices are installed,
+    /// marked "· HD fell back" once HD failed this session. Tells us at a glance which voice we are
+    /// hearing, and whether the premium voice is actually being used.
     var activeEngineName: String {
+        if hdEngine != nil, currentEngine === hdEngine { return "HD (Pocket)" }
         let info = AppleSpeechEngine.voiceInfo(for: voiceGender)
         let neural = AppleSpeechEngine.installedNeuralVoiceCount
-        return "\(info?.name ?? "?") · \(info?.qualityLabel ?? "none") · \(neural) neural"
+        let apple = "\(info?.name ?? "?") · \(info?.qualityLabel ?? "none") · \(neural) neural"
+        return hdFellBack ? "\(apple) · HD fell back" : apple
     }
 
     // MARK: HD Voice (default engine, Apple until the model is installed)
@@ -735,8 +738,11 @@ final class ReadingSession {
 
     /// The reader scrolled while narration is stopped: remember the top visible word, so closing
     /// the book keeps the place and Play resumes from it. While playing, the spoken word owns the position.
+    /// A scroll is the latest action, so it also drops a paused buffer: Play starts at the scrolled word,
+    /// not at the stale spot narration was paused on (same rule as `seekToWord`).
     func noteSilentScroll(toWord word: Int) {
         guard !isPlaying else { return }
+        isPaused = false
         highlightedTokenIndex = ReadingPosition.clampedWordIndex(word, wordCount: currentChapter?.words.count ?? 0)
         saveProgress(throttled: false)
     }

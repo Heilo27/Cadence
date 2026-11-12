@@ -155,7 +155,7 @@ struct QATask015ReaderChromeTests {
     /// Red if: the reveal does not arm a countdown (bars would stay forever once shown).
     @Test func revealedBarsFadeAgainAfterThreeSeconds() {
         let m = idleHidden()
-        #expect(m.tap(onText: false, now: at(10_000)) == .revealed)
+        #expect(m.tap(now: at(10_000)) == .revealed)
         #expect(m.idleDeadline == t0 + .milliseconds(13_000))
         m.idleElapsed(now: at(13_000))
         #expect(!m.isShown)
@@ -200,16 +200,14 @@ struct QATask015ReaderChromeTests {
     @Test func tapWhileFingerIsDraggingIsIgnored() {
         let hidden = idleHidden()
         hidden.scrollPhaseChanged(from: .tracking, to: .interacting, now: at(4000))
-        let outcome = hidden.tap(onText: true, now: at(4050))
+        let outcome = hidden.tap(now: at(4050))
         #expect(outcome == .ignored)
-        #expect(!outcome.seeks)
         #expect(!hidden.isShown)
 
         let shown = opened()
         shown.scrollPhaseChanged(from: .tracking, to: .interacting, now: at(1000))
-        let o2 = shown.tap(onText: true, now: at(1050))
+        let o2 = shown.tap(now: at(1050))
         #expect(o2 == .ignored)
-        #expect(!o2.seeks)
         #expect(shown.isShown)
     }
 
@@ -219,7 +217,7 @@ struct QATask015ReaderChromeTests {
     @Test func tapWhilePageIsCoastingIsIgnoredHoweverLong() {
         let m = idleHidden()
         m.scrollPhaseChanged(from: .interacting, to: .decelerating, now: at(4000))
-        #expect(m.tap(onText: false, now: at(9000)) == .ignored)
+        #expect(m.tap(now: at(9000)) == .ignored)
         #expect(!m.isShown)
     }
 
@@ -231,12 +229,12 @@ struct QATask015ReaderChromeTests {
     @Test func tapJustInsideAndJustOutsideTheQuietWindow() {
         let early = idleHidden()
         fling(early, startMs: 4000, restMs: 5000)
-        #expect(early.tap(onText: false, now: at(5299)) == .ignored)
+        #expect(early.tap(now: at(5299)) == .ignored)
         #expect(!early.isShown)
 
         let late = idleHidden()
         fling(late, startMs: 4000, restMs: 5000)
-        #expect(late.tap(onText: false, now: at(5301)) == .revealed)
+        #expect(late.tap(now: at(5301)) == .revealed)
         #expect(late.isShown)
     }
 
@@ -248,7 +246,7 @@ struct QATask015ReaderChromeTests {
         let m = idleHidden()
         m.scrollPhaseChanged(from: .tracking, to: .interacting, now: at(4000))
         m.scrollPhaseChanged(from: .interacting, to: .idle, now: at(4500))
-        #expect(m.tap(onText: false, now: at(4600)) == .ignored)
+        #expect(m.tap(now: at(4600)) == .ignored)
         #expect(!m.isShown)
     }
 
@@ -261,9 +259,8 @@ struct QATask015ReaderChromeTests {
         m.scrollPhaseChanged(from: .interacting, to: .decelerating, now: at(4000))
         m.scrollPhaseChanged(from: .decelerating, to: .tracking, now: at(4800))
         // the finger rests on the page (a stopped fling held for a moment), then lifts as a tap
-        let outcome = m.tap(onText: true, now: at(5400))
+        let outcome = m.tap(now: at(5400))
         #expect(outcome == .ignored)
-        #expect(!outcome.seeks)
         #expect(!m.isShown)
     }
 
@@ -274,7 +271,7 @@ struct QATask015ReaderChromeTests {
     @Test func ordinaryTapWithNoScrollIsHonoured() {
         let m = idleHidden()
         m.scrollPhaseChanged(from: .idle, to: .tracking, now: at(5000))
-        #expect(m.tap(onText: false, now: at(5050)) == .revealed)
+        #expect(m.tap(now: at(5050)) == .revealed)
         m.scrollPhaseChanged(from: .tracking, to: .idle, now: at(5060))
         #expect(m.isShown)
     }
@@ -289,7 +286,7 @@ struct QATask015ReaderChromeTests {
         m.scrollPhaseChanged(from: .interacting, to: .decelerating, now: at(4000))
         m.scrollPhaseChanged(from: .decelerating, to: .tracking, now: at(4500))
         m.scrollPhaseChanged(from: .tracking, to: .idle, now: at(4600))
-        #expect(m.tap(onText: false, now: at(14_600)) == .revealed)
+        #expect(m.tap(now: at(14_600)) == .revealed)
         #expect(m.isShown)
     }
 
@@ -303,7 +300,7 @@ struct QATask015ReaderChromeTests {
         m.scrollPhaseChanged(from: .decelerating, to: .tracking, now: at(4500))
         m.scrollPhaseChanged(from: .tracking, to: .interacting, now: at(4520))
         m.scrollPhaseChanged(from: .interacting, to: .idle, now: at(6000))
-        #expect(m.tap(onText: false, now: at(16_000)) == .revealed)
+        #expect(m.tap(now: at(16_000)) == .revealed)
         #expect(m.isShown)
     }
 
@@ -315,9 +312,9 @@ struct QATask015ReaderChromeTests {
         let m = idleHidden()
         m.scrollPhaseChanged(from: .interacting, to: .decelerating, now: at(4000))
         m.scrollPhaseChanged(from: .decelerating, to: .tracking, now: at(4500))
-        #expect(m.tap(onText: false, now: at(4550)) == .ignored)
+        #expect(m.tap(now: at(4550)) == .ignored)
         m.scrollPhaseChanged(from: .tracking, to: .idle, now: at(4560))
-        #expect(m.tap(onText: false, now: at(6500)) == .revealed)
+        #expect(m.tap(now: at(6500)) == .revealed)
     }
 
     // MARK: AC3 tap to reveal / hide / seek
@@ -328,21 +325,20 @@ struct QATask015ReaderChromeTests {
     /// Red if: a reveal also seeks (the old behaviour: seek on every text tap).
     @Test func tapOnTextWhileHiddenRevealsWithoutSeeking() {
         let m = idleHidden()
-        let outcome = m.tap(onText: true, now: at(5000))
+        let outcome = m.tap(now: at(5000))
         #expect(outcome == .revealed)
-        #expect(!outcome.seeks)
         #expect(m.isShown)
         #expect(m.idleDeadline == t0 + .milliseconds(8000))
     }
 
     /// OC-015-22 · AC3 · class:happy
-    /// Given the bars are showing, when the reader taps on text, then the bars hide AND playback seeks.
-    /// Red if: the hide drops the seek, or the seek hides nothing.
-    @Test func tapOnTextWhileShownHidesAndSeeks() {
+    /// Given the bars are showing, when the reader taps on text, then the bars hide (RDR-1 AC3: a tap
+    /// never moves playback; the outcome has no seek to carry).
+    /// Red if: a tap on shown bars does not hide them.
+    @Test func tapOnTextWhileShownHides() {
         let m = opened()
-        let outcome = m.tap(onText: true, now: at(1000))
-        #expect(outcome == .hid(seeks: true))
-        #expect(outcome.seeks)
+        let outcome = m.tap(now: at(1000))
+        #expect(outcome == .hid)
         #expect(!m.isShown)
         #expect(m.idleDeadline == nil)
     }
@@ -353,26 +349,24 @@ struct QATask015ReaderChromeTests {
     /// Red if: off-text taps are made to seek.
     @Test func tapOffTextWhileShownHidesWithoutSeeking() {
         let m = opened()
-        let outcome = m.tap(onText: false, now: at(1000))
-        #expect(outcome == .hid(seeks: false))
-        #expect(!outcome.seeks)
+        let outcome = m.tap(now: at(1000))
+        #expect(outcome == .hid)
         #expect(!m.isShown)
     }
 
     /// OC-015-24 · AC3 · class:happy
     /// Given a sequence of four taps 1 s apart starting with bars up, then the outcomes alternate
-    /// hid, revealed, hid, revealed with literal seek flags.
-    /// Red if: the toggle sticks, or a reveal seeks.
+    /// hid, revealed, hid, revealed.
+    /// Red if: the toggle sticks.
     @Test func fourTapsAlternateHideAndReveal() {
         let m = opened()
         let o = [
-            m.tap(onText: true, now: at(1000)),
-            m.tap(onText: true, now: at(2000)),
-            m.tap(onText: true, now: at(3000)),
-            m.tap(onText: false, now: at(4000)),
+            m.tap(now: at(1000)),
+            m.tap(now: at(2000)),
+            m.tap(now: at(3000)),
+            m.tap(now: at(4000)),
         ]
-        #expect(o == [.hid(seeks: true), .revealed, .hid(seeks: true), .revealed])
-        #expect(o.map(\.seeks) == [true, false, true, false])
+        #expect(o == [.hid, .revealed, .hid, .revealed])
         #expect(m.isShown)
     }
 
@@ -383,10 +377,10 @@ struct QATask015ReaderChromeTests {
     /// Red if: idleElapsed acts on a deadline the tap should have cleared.
     @Test func tapCancelsCountdownSoStaleWakeIsHarmless() {
         let m = opened()
-        _ = m.tap(onText: false, now: at(1000))
+        _ = m.tap(now: at(1000))
         m.idleElapsed(now: at(3000))
         #expect(!m.isShown)
-        #expect(m.tap(onText: false, now: at(3500)) == .revealed)
+        #expect(m.tap(now: at(3500)) == .revealed)
         m.idleElapsed(now: at(4000))
         #expect(m.isShown, "reveal at 3.5 s armed 6.5 s; the old wake must not hide it")
     }
@@ -398,8 +392,8 @@ struct QATask015ReaderChromeTests {
     @Test func everyStateChangingTapMovesTheToken() {
         let m = opened()
         var seen = [m.idleToken]
-        _ = m.tap(onText: false, now: at(1000)); seen.append(m.idleToken)
-        _ = m.tap(onText: false, now: at(2000)); seen.append(m.idleToken)
+        _ = m.tap(now: at(1000)); seen.append(m.idleToken)
+        _ = m.tap(now: at(2000)); seen.append(m.idleToken)
         #expect(Set(seen).count == 3)
     }
 
@@ -442,19 +436,17 @@ struct QATask015ReaderChromeTests {
     }
 
     /// OC-015-30 · AC5 · class:happy
-    /// Given VoiceOver is on, when the reader taps ON text, then playback seeks and the bars stay
-    /// (no hide); a tap OFF text does nothing.
-    /// Red if: the VoiceOver branch is removed (tap would hide) or seeks off text.
-    @Test func voiceOverTapSeeksButNeverHides() {
+    /// Given VoiceOver is on, when the reader taps on or off text, then nothing happens and the bars
+    /// stay (RDR-1 AC5: moving the place is the paragraph's accessibility action, not a tap).
+    /// Red if: the VoiceOver branch is removed (tap would hide).
+    @Test func voiceOverTapNeverHidesAndMovesNothing() {
         let m = opened()
         m.setVoiceOverRunning(true, now: at(500))
-        let onText = m.tap(onText: true, now: at(1000))
-        #expect(onText == .seekOnly)
-        #expect(onText.seeks)
+        let onText = m.tap(now: at(1000))
+        #expect(onText == .ignored)
         #expect(m.isShown)
-        let off = m.tap(onText: false, now: at(2000))
+        let off = m.tap(now: at(2000))
         #expect(off == .ignored)
-        #expect(!off.seeks)
         #expect(m.isShown)
     }
 
@@ -466,9 +458,8 @@ struct QATask015ReaderChromeTests {
         let m = opened()
         m.setVoiceOverRunning(true, now: at(500))
         m.scrollPhaseChanged(from: .tracking, to: .interacting, now: at(1000))
-        let outcome = m.tap(onText: true, now: at(1100))
+        let outcome = m.tap(now: at(1100))
         #expect(outcome == .ignored)
-        #expect(!outcome.seeks)
     }
 
     // MARK: AC6 status bar follows
@@ -484,9 +475,9 @@ struct QATask015ReaderChromeTests {
         #expect(m.isShown)
         m.idleElapsed(now: at(3000))
         #expect(!m.isShown)
-        _ = m.tap(onText: false, now: at(4000))
+        _ = m.tap(now: at(4000))
         #expect(m.isShown)
-        _ = m.tap(onText: false, now: at(5000))
+        _ = m.tap(now: at(5000))
         #expect(!m.isShown)
     }
 }
@@ -525,9 +516,8 @@ struct QATask015FixReverifyTests {
     /// the catch stamped motion at 4500, 600 ms before this tap.
     @Test func tapJustAfterTheCatchingFingerLiftsIsStillPartOfTheCatch() {
         let m = caughtFlingLiftedAt(5000)
-        let outcome = m.tap(onText: true, now: at(5100))
+        let outcome = m.tap(now: at(5100))
         #expect(outcome == .ignored)
-        #expect(!outcome.seeks)
         #expect(!m.isShown)
     }
 
@@ -538,13 +528,12 @@ struct QATask015FixReverifyTests {
     /// case reveals).
     @Test func deliberateTapOutsideTheQuietWindowAfterACaughtFlingReveals() {
         let early = caughtFlingLiftedAt(5000)
-        #expect(early.tap(onText: false, now: at(5299)) == .ignored)
+        #expect(early.tap(now: at(5299)) == .ignored)
         #expect(!early.isShown)
 
         let late = caughtFlingLiftedAt(5000)
-        let outcome = late.tap(onText: true, now: at(5301))
+        let outcome = late.tap(now: at(5301))
         #expect(outcome == .revealed)
-        #expect(!outcome.seeks)
         #expect(late.isShown)
     }
 
@@ -557,10 +546,10 @@ struct QATask015FixReverifyTests {
         let m = idleHidden()
         m.scrollPhaseChanged(from: .interacting, to: .decelerating, now: at(4000))
         m.scrollPhaseChanged(from: .decelerating, to: .tracking, now: at(4500))
-        #expect(m.tap(onText: false, now: at(9500)) == .ignored)
+        #expect(m.tap(now: at(9500)) == .ignored)
         #expect(!m.isShown)
         m.scrollPhaseChanged(from: .tracking, to: .idle, now: at(9510))
-        #expect(m.tap(onText: false, now: at(11_500)) == .revealed)
+        #expect(m.tap(now: at(11_500)) == .revealed)
         #expect(m.isShown)
     }
 
@@ -573,9 +562,9 @@ struct QATask015FixReverifyTests {
         let m = idleHidden()
         m.scrollPhaseChanged(from: .interacting, to: .decelerating, now: at(4000))
         m.scrollPhaseChanged(from: .decelerating, to: .tracking, now: at(4500))
-        #expect(m.tap(onText: true, now: at(4600)) == .ignored)
+        #expect(m.tap(now: at(4600)) == .ignored)
         #expect(!m.isShown)
-        #expect(m.tap(onText: true, now: at(9000)) == .revealed)
+        #expect(m.tap(now: at(9000)) == .revealed)
         #expect(m.isShown)
     }
 
@@ -594,10 +583,10 @@ struct QATask015FixReverifyTests {
             return m
         }
         let early = model()
-        #expect(early.tap(onText: false, now: at(6100)) == .ignored)
+        #expect(early.tap(now: at(6100)) == .ignored)
         #expect(!early.isShown)
         let late = model()
-        #expect(late.tap(onText: false, now: at(6400)) == .revealed)
+        #expect(late.tap(now: at(6400)) == .revealed)
         #expect(late.isShown)
     }
 
@@ -610,7 +599,7 @@ struct QATask015FixReverifyTests {
     @Test func errorClearingAfterDismissDoesNotBringTheBarsBack() {
         let m = idleHidden()
         m.playbackErrorChanged(present: true, now: at(5000))
-        #expect(m.tap(onText: false, now: at(8000)) == .hid(seeks: false))
+        #expect(m.tap(now: at(8000)) == .hid)
         m.playbackErrorChanged(present: false, now: at(9000))
         #expect(!m.isShown)
         #expect(!m.errorHeld)
@@ -625,13 +614,13 @@ struct QATask015FixReverifyTests {
     @Test func aNewErrorAfterDismissalRevealsAndHoldsAgainAndOneTapReleasesIt() {
         let m = idleHidden()
         m.playbackErrorChanged(present: true, now: at(5000))
-        _ = m.tap(onText: false, now: at(6000))
+        _ = m.tap(now: at(6000))
         m.playbackErrorChanged(present: true, now: at(20_000))
         #expect(m.isShown)
         #expect(m.idleDeadline == nil)
         m.idleElapsed(now: at(90_000))
         #expect(m.isShown)
-        #expect(m.tap(onText: false, now: at(91_000)) == .hid(seeks: false))
+        #expect(m.tap(now: at(91_000)) == .hid)
         #expect(!m.isShown)
         #expect(!m.errorHeld)
     }
@@ -651,16 +640,15 @@ struct QATask015FixReverifyTests {
 
     /// OC-015-40 · AC7/AC5 · class:negative
     /// Given VoiceOver is running, when an error appears and a tap lands on text, then the bars stay
-    /// up and the tap seeks only (the error hold must not change the VoiceOver rule).
+    /// up and the tap does nothing (the error hold must not change the VoiceOver rule).
     /// Red if: the error hold lets a VoiceOver tap hide the bars.
     @Test func errorHoldDoesNotChangeTheVoiceOverTapRule() {
         let m = ReaderChromeModel()
         m.contentAppeared(now: t0)
         m.setVoiceOverRunning(true, now: at(500))
         m.playbackErrorChanged(present: true, now: at(1000))
-        let outcome = m.tap(onText: true, now: at(2000))
-        #expect(outcome == .seekOnly)
-        #expect(outcome.seeks)
+        let outcome = m.tap(now: at(2000))
+        #expect(outcome == .ignored)
         #expect(m.isShown)
     }
 }

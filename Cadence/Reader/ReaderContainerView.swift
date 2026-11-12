@@ -70,6 +70,24 @@ struct ReaderContainerView: View {
 
 }
 
+/// What a touch-and-hold does (RDR-1 AC3). A named seam so the guard is testable without a touch.
+/// Eligibility is decided when the hold is recognised, never when the finger lifts.
+enum ReaderHold {
+    /// The 0.5 s press succeeded: decide whether this hold may move the place (not while the finger is
+    /// scrolling the page or has caught a coasting one).
+    @MainActor
+    static func recognised(chrome: ReaderChromeModel) {
+        chrome.holdRecognised()
+    }
+
+    /// The finger lifted: moves playback and the place to `word` only if the hold was allowed to when it
+    /// was recognised. The bars are untouched.
+    @MainActor
+    static func complete(word: Int, chrome: ReaderChromeModel, session: ReadingSession) {
+        if chrome.holdMovesPlace() { session.seekToWord(word) }
+    }
+}
+
 /// The live reader content. Kept as its own view with `@Bindable var session` so
 /// SwiftUI reliably observes every session property it reads — most importantly
 /// `highlightedTokenIndex`, which drives the word highlight during playback.
@@ -96,15 +114,22 @@ private struct ReaderContentView: View {
                     chapter: chapter,
                     highlightedTokenIndex: session.highlightedTokenIndex,
                     settings: settings,
-                    onTapWord: { handleTap(word: $0) },
+                    onTap: { handleTap() },
+                    onLongPressWord: { handleLongPress(word: $0) },
+                    onReadFromWord: { session.seekToWord($0) },
                     onVisibleTopWord: { session.noteSilentScroll(toWord: $0) },
                     onScrollPhaseChange: { old, new in
                         chrome.scrollPhaseChanged(from: old, to: new, now: .now)
-                    }
+                    },
+                    onHoldRecognised: { ReaderHold.recognised(chrome: chrome) }
                 )
-                // Fires only for taps outside a paragraph (margins, gaps); a paragraph's own tap
-                // goes to `onTapWord`. Both end in `handleTap`, so one rule decides.
-                .onTapGesture { handleTap(word: nil) }
+                // One reader per chapter: every piece of its state (scroll position, measured frames,
+                // the last reported word) belongs to that chapter, so none of it can leak into the next.
+                // The id sits here, on the owner of the state, not on the scroll view inside it.
+                .id(chapter.id)
+                // Fires only for taps outside a paragraph (margins, gaps); a paragraph's own tap goes to
+                // `onTap`. Both end in `handleTap`, so one rule decides, and neither moves the place.
+                .onTapGesture { handleTap() }
 
                 VStack {
                     fading(topBar)
@@ -125,10 +150,25 @@ private struct ReaderContentView: View {
                         .background(.black.opacity(0.6), in: Capsule())
                         .foregroundStyle(.white)
                         .padding(.top, 4)
+                        .modifier(ShownWithBars(isShown: chrome.isShown))
                     #endif
                     Spacer()
                     fading(PlaybackBar(session: session, onDialogPresentedChange: { barDialogPresented = $0 }))
                 }
+                #if DEBUG
+                // UI-test seam (DEBUG only, never in Release): a hidden bar still resolves in the XCUITest
+                // tree with the same frame, and `isHittable` goes stale after a tap reveals the bars, so
+                // neither can say whether the bars are up. This element always exists, is clear, takes no
+                // touches and reports the chrome state. Do not use it for anything else.
+                Color.clear
+                    .frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityIdentifier("reader.chromeState")
+                    .accessibilityValue(chrome.isShown ? "shown" : "hidden")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .allowsHitTesting(false)
+                #endif
             }
             .onAppear { chrome.contentAppeared(now: .now) }
             // One sleep until the deadline; re-armed (new token) by anything that keeps the bars up.
@@ -162,20 +202,22 @@ private struct ReaderContentView: View {
 
     private static let fade = Animation.easeInOut(duration: ReaderChromeModel.fadeDuration)
 
-    /// A tap on the page (`word` is the tapped paragraph's first word, nil off the text).
-    private func handleTap(word: Int?) {
-        var outcome = ReaderChromeModel.TapOutcome.ignored
-        withAnimation(Self.fade) { outcome = chrome.tap(onText: word != nil, now: .now) }
-        if outcome.seeks, let word { session.seekToWord(word) }
+    /// A plain tap on the page: shows or hides the bars and nothing else (RDR-1 AC3).
+    private func handleTap() {
+        withAnimation(Self.fade) { _ = chrome.tap(now: .now) }
+    }
+
+    /// A touch-and-hold on a paragraph (`word` is its first word): moves playback and the place there,
+    /// unless the touch is part of a scroll. The bars stay as they are.
+    private func handleLongPress(word: Int) {
+        ReaderHold.complete(word: word, chrome: chrome, session: session)
     }
 
     /// A bar fades by opacity, stays in the layout, and takes no touches or accessibility focus while
     /// hidden. A touch on it counts as using it, which keeps it up.
     private func fading(_ bar: some View) -> some View {
         bar
-            .opacity(chrome.isShown ? 1 : 0)
-            .allowsHitTesting(chrome.isShown)
-            .accessibilityHidden(!chrome.isShown)
+            .modifier(ShownWithBars(isShown: chrome.isShown))
             .simultaneousGesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { _ in chrome.barTouched(now: .now) }
@@ -203,5 +245,19 @@ private struct ReaderContentView: View {
         .padding(.horizontal).padding(.vertical, 10)
         .background(.regularMaterial)
         .foregroundStyle(settings.theme.ink)
+    }
+}
+
+/// How anything that belongs to the bars is shown: it fades by opacity (the animation comes from the
+/// `withAnimation(fade)` that flips the chrome state), stays in the layout so nothing shifts, and takes
+/// no touches or accessibility focus while hidden. The bars and the DEBUG badge share this one rule.
+private struct ShownWithBars: ViewModifier {
+    let isShown: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(isShown ? 1 : 0)
+            .allowsHitTesting(isShown)
+            .accessibilityHidden(!isShown)
     }
 }

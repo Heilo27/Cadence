@@ -47,10 +47,10 @@ struct Task015PlaybackErrorChromeTests {
     @Test func tappingThePageDismissesTheErrorHoldAndTheBarsThenFadeAfterTheNextReveal() {
         let m = idleHidden()
         m.playbackErrorChanged(present: true, now: at(5000))
-        #expect(m.tap(onText: false, now: at(8000)) == .hid(seeks: false))
+        #expect(m.tap(now: at(8000)) == .hid)
         #expect(!m.isShown)
         #expect(!m.errorHeld)
-        #expect(m.tap(onText: false, now: at(9000)) == .revealed)
+        #expect(m.tap(now: at(9000)) == .revealed)
         #expect(m.idleDeadline == t0 + .milliseconds(12_000))
     }
 

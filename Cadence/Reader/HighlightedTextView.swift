@@ -8,26 +8,42 @@ import SwiftUI
 /// re-renders atomically whenever `highlightedTokenIndex` changes (no custom
 /// layout caching to fight), stays fast for large chapters because only the
 /// paragraph containing the highlight rebuilds its attributed string, and still
-/// supports tap-to-seek via a transparent word-hit overlay is unnecessary —
-/// tapping a paragraph maps the tap to the nearest word.
+/// supports hold-to-seek via a transparent word-hit overlay is unnecessary —
+/// holding a paragraph moves playback to the start of that paragraph.
 struct HighlightedTextView: View {
     let chapter: Chapter
     let highlightedTokenIndex: Int
     let settings: ReaderSettings
-    let onTapWord: (Int) -> Void
-    /// Called (debounced) with the first word of the top visible paragraph after the reader scrolls
-    /// while narration is stopped, so the place survives closing the book.
+    /// A plain tap on a paragraph: only toggles the bars (RDR-1 AC3). It is handled on the paragraph
+    /// itself, beside its touch-and-hold, because a child long press would otherwise swallow the
+    /// parent's tap.
+    let onTap: () -> Void
+    /// A touch-and-hold on a paragraph, with the paragraph's first word (RDR-1 AC3).
+    let onLongPressWord: (Int) -> Void
+    /// The VoiceOver action on a paragraph (RDR-1 AC5), the same move as the touch-and-hold.
+    let onReadFromWord: (Int) -> Void
+    /// Called (debounced) with the word at the top of the page after the reader scrolls while
+    /// narration is stopped, so the place survives closing the book.
     var onVisibleTopWord: ((Int) -> Void)?
     /// Called on every scroll phase change (finger down, drag, fling, stop), so the reader chrome can
     /// tell a tap from the touches that belong to a scroll.
     var onScrollPhaseChange: ((ScrollPhase, ScrollPhase) -> Void)?
+    /// The 0.5 s press of a touch-and-hold succeeded (finger still down): the moment its eligibility is
+    /// decided, before the finger lifts (RDR-1 AC3).
+    var onHoldRecognised: (() -> Void)?
 
-    /// Top visible paragraph id, driven by the scroll view.
-    @State private var topParagraphID: Int?
+    @Environment(\.scenePhase) private var scenePhase
+    /// Drives the restore scroll on open (`scrollTo`).
+    @State private var scrollPosition = ScrollPosition()
+    /// Measured paragraph frames and scroll offset; read to save and to restore, never to draw, so a
+    /// reference type that does not re-render the view when it changes.
+    @State private var place = ScrollPlaceTracker()
     /// The word last reported from scrolling, so the resulting highlight change does not scroll back.
     @State private var lastReportedWord: Int?
     /// How long the scroll must rest before its position is reported.
-    static let scrollReportDelay: Duration = .milliseconds(400)
+    static let scrollReportDelay: Duration = .milliseconds(250)
+    /// Coordinate space of the scroll content: paragraph frames in it do not move while scrolling.
+    private static let contentSpace = "readerContent"
 
     /// Splitting a chapter is O(chapter); the cache does it once per chapter, not per spoken word.
     @State private var paragraphCache = ParagraphCache()
@@ -42,27 +58,35 @@ struct HighlightedTextView: View {
                             paragraph: para,
                             highlightedTokenIndex: highlightedTokenIndex,
                             settings: settings,
-                            onTapWord: onTapWord
+                            onTap: onTap,
+                            onLongPressWord: onLongPressWord,
+                            onReadFromWord: onReadFromWord,
+                            onHoldRecognised: onHoldRecognised
                         )
                         .id(para.id)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.contentSpace)) } action: { frame in
+                            place.setFrame(frame, paragraph: para.id, chapter: chapter.id)
+                        }
                     }
                 }
                 .scrollTargetLayout()
                 .padding(.horizontal, settings.margin)
                 .padding(.vertical, 32)
+                .coordinateSpace(.named(Self.contentSpace))
             }
-            .scrollPosition(id: $topParagraphID, anchor: .top)
-            .onScrollPhaseChange { old, new in onScrollPhaseChange?(old, new) }
-            .task(id: topParagraphID) {
-                guard let id = topParagraphID, let report = onVisibleTopWord else { return }
-                try? await Task.sleep(for: Self.scrollReportDelay)
-                guard !Task.isCancelled,
-                      let word = paragraphs.first(where: { $0.id == id && !$0.tokens.isEmpty })?.firstID
-                        ?? paragraphs.first(where: { $0.id > id && !$0.tokens.isEmpty })?.firstID
-                else { return }
-                lastReportedWord = word
-                report(word)
+            .scrollPosition($scrollPosition)
+            .onScrollGeometryChange(for: ScrollPlaceTracker.Offset.self) { geometry in
+                ScrollPlaceTracker.Offset(y: geometry.contentOffset.y, insetTop: geometry.contentInsets.top)
+            } action: { _, offset in
+                place.setOffset(offset, chapter: chapter.id)
+                if place.userMovedPage { scheduleReport() }
             }
+            .onScrollPhaseChange { old, new in
+                place.phaseChanged(to: new)
+                if new == .idle, place.userMovedPage { scheduleReport() }
+                onScrollPhaseChange?(old, new)
+            }
+            .task { await restorePlace() }
             .background(settings.theme.background.ignoresSafeArea())
             .onChange(of: highlightedTokenIndex) { _, newValue in
                 guard settings.autoScroll, newValue >= 0, newValue != lastReportedWord,
@@ -71,7 +95,72 @@ struct HighlightedTextView: View {
                     proxy.scrollTo(para.id, anchor: .center)
                 }
             }
+            // Closing the book or backgrounding it must not lose a scroll still waiting out its delay.
+            .onChange(of: scenePhase) { _, phase in if phase != .active { reportNow() } }
+            .onDisappear { reportNow() }
         }
+    }
+
+    // MARK: Place: save on scroll, restore on open
+
+    /// Report after the scroll has rested for `scrollReportDelay`; each new movement restarts the wait.
+    private func scheduleReport() {
+        place.debounce = Task {
+            try? await Task.sleep(for: Self.scrollReportDelay)   // cancelled = a newer scroll took over
+            guard !Task.isCancelled else { return }
+            reportNow()
+        }
+    }
+
+    /// Report the word at the top of the page now, if the reader moved the page since the last report.
+    private func reportNow() {
+        place.debounce?.cancel()
+        guard place.userMovedPage, let report = onVisibleTopWord,
+              let word = place.topWord(chapter: chapter.id, paragraphs: paragraphs) else { return }
+        place.userMovedPage = false
+        lastReportedWord = word
+        report(word)
+    }
+
+    /// Scroll so the saved word sits at the top of the page. `scrollTo` lands on its paragraph; the
+    /// word's place inside that paragraph is then closed in by measuring where it actually is, because
+    /// lazily laid-out paragraphs above it are estimated until realised.
+    private func restorePlace() async {
+        let word = highlightedTokenIndex
+        guard let para = paragraph(containing: word),
+              para.id != paragraphs.first(where: { !$0.tokens.isEmpty })?.id || word != para.firstID
+        else { return }      // the first word is the top of the chapter, where a new scroll view already is
+        let fraction = ScrollPlace.fraction(ofWord: word, text: para.text, tokens: para.tokens)
+        // First land on the paragraph. A long jump lands on an estimate (the paragraphs above it are not
+        // laid out yet), and the paragraph's measured frame is not to be trusted until the page has
+        // stopped moving: the lazy stack leaves a stale frame on every paragraph it has laid out and
+        // moved on from. So ask again by id until two asks in a row land the page at the same place.
+        var landed: CGFloat?
+        var steady = 0
+        for _ in 0..<40 {
+            scrollPosition.scrollTo(id: para.id, anchor: .top)
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled else { return }
+            guard let probe = place.probeY(chapter: chapter.id) else { continue }
+            if let landed, abs(probe - landed) < 1 { steady += 1 } else { steady = 0 }
+            landed = probe
+            if steady >= 2 { break }
+        }
+        // Once settled the stored position is cleared: left in place, SwiftUI re-applies it whenever the
+        // scroll view's safe area changes (the status bar hiding with the bars), yanking the page back.
+        var aim = RestoreAim()
+        for _ in 0..<10 {
+            try? await Task.sleep(for: .milliseconds(60))
+            guard !Task.isCancelled else { return }
+            guard let error = place.offsetError(chapter: chapter.id, paragraph: para.id, fraction: fraction),
+                  let probe = place.probeY(chapter: chapter.id) else { continue }
+            if abs(error) < 1 { scrollPosition = ScrollPosition(); return }
+            scrollPosition.scrollTo(y: aim.next(probe: probe, error: error))
+        }
+        // Not settled: the page is where it can get to (the end of a chapter cannot scroll far enough
+        // to put its last words at the top), so it is left there and the stored ask is dropped.
+        scrollPosition = ScrollPosition()
+        Log.reader.error("restore did not settle on word \(word) in chapter \(chapter.id)")
     }
 
     // MARK: Paragraph grouping
@@ -168,7 +257,43 @@ private struct ParagraphText: View {
     let paragraph: HighlightedTextView.Paragraph
     let highlightedTokenIndex: Int
     let settings: ReaderSettings
-    let onTapWord: (Int) -> Void
+    let onTap: () -> Void
+    let onLongPressWord: (Int) -> Void
+    let onReadFromWord: (Int) -> Void
+    let onHoldRecognised: (() -> Void)?
+
+    /// How long the finger must stay down. Longer than the system's default press so a slow tap or
+    /// the start of a scroll never counts; the press is cancelled if the finger moves, so it never
+    /// fights the scroll view's drag.
+    static let holdDuration = 0.5
+    /// How far the finger may travel after the hold completes and still count as holding (the same slop
+    /// the press itself allows before the hold completes).
+    static let holdSlop: CGFloat = 10
+
+    /// The paragraph's own size, to tell a hold on the text from one that landed beside it.
+    @State private var size: CGSize = .zero
+
+    /// A touch-and-hold (RDR-1 AC3): the finger stays down for `holdDuration`, and the move happens when
+    /// it lifts, so a hold that turns into a drag can still be a scroll and move nothing.
+    private var hold: some Gesture {
+        LongPressGesture(minimumDuration: Self.holdDuration, maximumDistance: Self.holdSlop)
+            .onEnded { _ in onHoldRecognised?() }
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onEnded { value in
+                guard case .second(true, let drag?) = value,
+                      Self.holdCounts(startedAt: drag.startLocation, travelled: drag.translation, in: size)
+                else { return }
+                onLongPressWord(paragraph.firstID)
+            }
+    }
+
+    /// Whether a finished hold moves the place: it began inside the paragraph's text column (the whole column
+    /// width, ragged-right gaps included), not in the margin outside it (the touch is delivered to the paragraph
+    /// from anywhere across the page width), and the
+    /// finger did not drag after the hold completed.
+    static func holdCounts(startedAt start: CGPoint, travelled: CGSize, in size: CGSize) -> Bool {
+        CGRect(origin: .zero, size: size).contains(start) && hypot(travelled.width, travelled.height) <= holdSlop
+    }
 
     var body: some View {
         if paragraph.text.trimmingCharacters(in: .whitespacesAndNewlines) == HTMLText.sceneBreak {
@@ -186,8 +311,14 @@ private struct ParagraphText: View {
                 highlightedTokenIndex: highlightedTokenIndex,
                 settings: settings
             ))
+            // The paragraph owns the whole text column, not just its widest line: a hold in the ragged-right gap
+            // beside a short line still counts (RDR-1 AC3). The margins outside the column are outside this frame.
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
-            .onTapGesture { onTapWord(paragraph.firstID) }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            .gesture(hold)
+            .onTapGesture { onTap() }
+            .accessibilityAction(named: Text("Read from here")) { onReadFromWord(paragraph.firstID) }
         }
     }
 }
@@ -229,5 +360,86 @@ enum AttributedTextBuilder {
                              settings: ReaderSettings) -> Bool {
         let str = build(text: text, tokens: tokens, highlightedTokenIndex: highlightedTokenIndex, settings: settings)
         return str.runs.contains { $0.backgroundColor != nil }
+    }
+}
+
+/// Where to ask the scroll view to go on each pass of a restore. Each pass measures how far the
+/// saved word still is from the top of the page (`error`) and asks for a position that much further.
+/// Only the first pass reads the measured page; every later pass adds its error to the last ask.
+/// Re-aiming from each fresh measurement instead left the restore about 1.3 lines high (TASK-019).
+struct RestoreAim {
+    private var request: CGFloat?
+
+    /// The next position to ask for. `probe` is the measured top of the page; `error` is the
+    /// signed distance from it to the saved word.
+    mutating func next(probe: CGFloat, error: CGFloat) -> CGFloat {
+        let r = (request ?? probe) + error
+        request = r
+        return r
+    }
+}
+
+/// Where the page is, in content coordinates: paragraph frames and the scroll offset, as measured by
+/// the views. Turns the top of the page into a word (to save) and a saved word into how far the page
+/// is from where it should be (to restore). Holds measurements only; the word <-> fraction rule is `ScrollPlace`.
+@MainActor
+final class ScrollPlaceTracker {
+    struct Offset: Equatable { var y: CGFloat; var insetTop: CGFloat }
+
+    private var chapter: UUID?
+    private var frames: [Int: CGRect] = [:]
+    private var offset: Offset?
+    private var offsetChapter: UUID?
+    private var userPhase = false
+    private var previousY: CGFloat?
+    /// The reader moved the page by hand since the last report. Programmatic scrolls (restore,
+    /// autoscroll) and a tap that moves nothing never set it, so they cannot overwrite the saved place.
+    var userMovedPage = false
+    var debounce: Task<Void, Never>?
+
+    func setFrame(_ frame: CGRect, paragraph: Int, chapter id: UUID) {
+        if chapter != id { chapter = id; frames = [:] }
+        frames[paragraph] = frame
+    }
+
+    func setOffset(_ new: Offset, chapter id: UUID) {
+        if offsetChapter != id { offsetChapter = id; previousY = nil }
+        if userPhase, let previousY, abs(new.y - previousY) > 0.5 { userMovedPage = true }
+        previousY = new.y
+        offset = new
+    }
+
+    func phaseChanged(to phase: ScrollPhase) {
+        userPhase = phase == .tracking || phase == .interacting || phase == .decelerating
+    }
+
+    /// Content y of the line the top word sits on: the top of the visible page, below any inset.
+    func probeY(chapter id: UUID) -> CGFloat? {
+        guard offsetChapter == id, let offset else { return nil }
+        return offset.y + offset.insetTop
+    }
+
+    /// The word at the top of the page: inside the paragraph under the probe line, as a fraction of its
+    /// height; in the gap between paragraphs, the next paragraph's first word; above the first, the chapter's first.
+    func topWord(chapter id: UUID, paragraphs: [HighlightedTextView.Paragraph]) -> Int? {
+        guard chapter == id, let probe = probeY(chapter: id) else { return nil }
+        let measured = paragraphs.compactMap { para in frames[para.id].map { (para, $0) } }
+            .sorted { $0.1.minY < $1.1.minY }
+        let hit = measured.last { $0.1.minY <= probe } ?? measured.first
+        guard let (para, frame) = hit else { return nil }
+        let fraction = frame.height > 0 ? max(0, min(1, (probe - frame.minY) / frame.height)) : 0
+        let inGap = probe > frame.maxY
+        if !inGap, let word = ScrollPlace.word(atFraction: fraction, text: para.text, tokens: para.tokens) {
+            return word
+        }
+        let later = paragraphs.drop { $0.id <= para.id }.first { !$0.tokens.isEmpty }
+        return later?.firstID ?? paragraphs.last { !$0.tokens.isEmpty }?.lastID
+    }
+
+    /// Points the saved word is below (positive) or above (negative) the probe line; nil until both
+    /// the paragraph and the offset have been measured for this chapter.
+    func offsetError(chapter id: UUID, paragraph: Int, fraction: Double) -> CGFloat? {
+        guard chapter == id, let probe = probeY(chapter: id), let frame = frames[paragraph] else { return nil }
+        return frame.minY + CGFloat(fraction) * frame.height - probe
     }
 }
