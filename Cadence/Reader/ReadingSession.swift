@@ -118,6 +118,9 @@ final class ReadingSession {
     /// user switches HD back on. A transient failure leaves it false and re-arms the handover instead.
     private var hdFellBack = false
     private var hdRecovery = HDRecoveryPolicy()
+    /// HD has produced sound at some point since the session started or the user last switched it
+    /// on. A failure before that is a voice that cannot work; after it, a failure is a hiccup.
+    private var hdHasSpoken = false
     /// HD is on but the model was not installed when Apple was chosen. Apple keeps the book
     /// until the HD models are loaded (`PocketSpeechEngine.isWarm`), so the handover never waits
     /// on a cold model load in the middle of a listen.
@@ -155,7 +158,7 @@ final class ReadingSession {
         // stops a download nobody is waiting for, or starts one if the model is missing.
         HDVoiceAutoDownloader.shared.setHDEnabled(enabled)
         hdVoiceEnabled = enabled
-        if enabled { hdFellBack = false; hdRecovery.reset() }
+        if enabled { hdFellBack = false; hdHasSpoken = false; hdRecovery.reset() }
         hdNotice = enabled ? nil : hdNotice
         if !enabled { appleCoversUntilHDWarm = false }
         restartIfEngineChanges()
@@ -218,6 +221,14 @@ final class ReadingSession {
         return hd
     }
 
+    /// HD is audibly speaking. After a recovery that retires the failure warning, in this session
+    /// and in the persisted record a new session would read it back from.
+    private func hdDidBeginAudio() {
+        hdHasSpoken = true
+        hdNotice = nil
+        hdSettings.lastFailure = nil
+    }
+
     /// Apple just finished a sentence and the next one starts at `nextToken`. If the HD model has
     /// arrived, hand over here: loading happens in the background first (Apple keeps talking), and
     /// once loaded the next boundary switches. The cost is HD's first-sentence synthesis time as a
@@ -236,13 +247,19 @@ final class ReadingSession {
     /// the session or comes back at a sentence boundary is `HDRecoveryPolicy`'s call.
     private func handleHDFailure(_ reason: String) {
         Log.reader.error("HD engine failed, falling back to Apple: \(reason, privacy: .public)")
-        hdSettings.lastFailure = reason
-        hdNotice = reason
-        // Read before the engine is torn down below: releasing the models clears it.
-        let verdict = hdRecovery.record(deliveredAudio: hdEngine?.deliveredAudio ?? false)
+        // A late failure (an engine winding down after the user switched HD off) is not news: the
+        // user already chose Apple, so it must neither raise the warning nor persist into the next session.
+        let stillWanted = hdSettings.isEnabled
+        if stillWanted {
+            hdSettings.lastFailure = reason
+            hdNotice = reason
+        }
+        // A retry that fails before it has spoken again is still a hiccup once HD has spoken at all:
+        // the policy's budget decides, not how far this particular run got.
+        let verdict = hdRecovery.record(deliveredAudio: hdHasSpoken)
         hdFellBack = verdict == .stayOnApple
         // On a retry Apple covers until HD has reloaded; the existing boundary handover brings HD back.
-        appleCoversUntilHDWarm = verdict == .retry
+        appleCoversUntilHDWarm = stillWanted && verdict == .retry
         NarrationTrace.shared.record(verdict == .retry ? "hd failure: retry at next boundary" : "hd failure: staying on Apple")
         guard currentEngine === hdEngine else {
             // HD failed while warming up in the background and Apple is still narrating: free the
@@ -371,6 +388,10 @@ final class ReadingSession {
         target.onFinishChapter = cb.finish
         target.onDidBeginAudio = cb.begin
         if target is PocketSpeechEngine {
+            target.onDidBeginAudio = { [weak self] in
+                cb.begin()
+                self?.hdDidBeginAudio()
+            }
             target.onFailure = { [weak self] reason in self?.handleHDFailure(reason) }
         }
     }

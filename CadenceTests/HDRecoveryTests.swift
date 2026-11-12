@@ -45,6 +45,30 @@ private final class GlitchySynth: PocketSynthesizing, @unchecked Sendable {
     func shutdown() async {}
 }
 
+/// Throws on exactly the listed synth calls (1-based) and speaks on every other: a scripted run of
+/// "speaks, glitches, the retry glitches before it has said anything, then works".
+private final class ScriptedSynth: PocketSynthesizing, @unchecked Sendable {
+    struct Glitch: Error {}
+    let sampleRate = 24_000.0
+    private let probe: RecoveryProbe
+    private let failingCalls: Set<Int>
+    init(probe: RecoveryProbe, failingCalls: Set<Int>) { self.probe = probe; self.failingCalls = failingCalls }
+
+    func prepare() async throws {}
+    func synthesize(text: String, voice: String) async throws -> [Float] {
+        probe.noteSynthCall()
+        if failingCalls.contains(probe.synthCalls) { probe.noteThrow(); throw Glitch() }
+        let words = max(1, text.split(whereSeparator: \.isWhitespace).count)
+        let n = Int(0.3 * Double(words) * sampleRate)
+        return (0..<n).map { i in i == 0 ? 0.5 : Float(sin(Double(i) * 0.05)) * 0.5 }
+    }
+    func shutdown() async {}
+}
+
+/// Holds the engine the session built, so a test can deliver a failure to it after the fact.
+@MainActor
+private final class EngineBox { var engine: PocketSpeechEngine? }
+
 /// Never plays, so nothing finishes and nothing looks stalled (stall limit is raised in the config).
 @MainActor
 private final class CountingOutput: HDAudioOutput {
@@ -135,6 +159,77 @@ extension HDReadingSessionTests {
         }
         #expect(probe.throwCount == settled, "HD was tried again after it had been given up on")
         #expect(env.settings.isEnabled)                           // the user's switch is untouched
+        await env.tearDown()
+    }
+
+    @MainActor
+    private func makeScriptedEnv(probe: RecoveryProbe, failingCalls: Set<Int>, box: EngineBox? = nil) throws -> Env {
+        var c = PocketSpeechEngine.Configuration()
+        c.tick = .milliseconds(5); c.backPressurePoll = .milliseconds(10); c.stallLimit = 600
+        return try Env(installModels: true, enabled: true, hdEngineFactory: { _ in
+            let engine = PocketSpeechEngine(synthesizer: ScriptedSynth(probe: probe, failingCalls: failingCalls), aligner: nil,
+                                            output: CountingOutput(probe: probe), configuration: c,
+                                            notificationCenter: NotificationCenter(), isInBackground: { false })
+            box?.engine = engine
+            return engine
+        })
+    }
+
+    // NAR-8 AC9 (a): only a failure before HD has EVER spoken ends HD. HD speaks (call 1), glitches
+    // (call 2), and the retry glitches again before saying anything (call 3). That is the second
+    // failure in the window, not a voice that cannot work, so the next retry (call 4) must still
+    // happen and speak. Red while a retry that fails before its first sound latches HD off.
+    @Test func aRetryThatFailsBeforeSpeakingDoesNotEndHDForTheSession() async throws {
+        let probe = RecoveryProbe()
+        let env = try makeScriptedEnv(probe: probe, failingCalls: [2, 3])
+        try await env.loadAndPickBigChapter()
+        env.session.play()
+        #expect(await waitUntil { probe.throwCount == 1 }, "the first glitch never happened")
+        isolateApple(env.session)
+        let spokenBeforeRetries = probe.enqueued
+        let back = await waitUntil {
+            env.session.appleEngine.onSentenceFinished?(12)
+            return probe.enqueued > spokenBeforeRetries
+        }
+        #expect(probe.throwCount == 2, "the retry was expected to fail before speaking (saw \(probe.throwCount) failures)")
+        #expect(back, "HD was written off after a retry failed before speaking, although it had spoken earlier")
+        await env.tearDown()
+    }
+
+    // Once the retried HD is speaking, the "HD Voice: ..." warning is gone, and so is the persisted
+    // copy a new ReadingSession would read back. (Worf's probe covers the same from the outside.)
+    @Test func theFailureWarningClearsWhenHDSpeaksAgain() async throws {
+        let probe = RecoveryProbe()
+        let env = try makeScriptedEnv(probe: probe, failingCalls: [2])
+        try await env.loadAndPickBigChapter()
+        env.session.play()
+        #expect(await waitUntil { env.session.hdNotice != nil })
+        isolateApple(env.session)
+        let spokenBeforeRetry = probe.enqueued
+        #expect(await waitUntil {
+            env.session.appleEngine.onSentenceFinished?(12)
+            return probe.enqueued > spokenBeforeRetry
+        })
+        #expect(await waitUntil { env.session.hdNotice == nil })
+        #expect(UserDefaults.standard.string(forKey: HDVoiceSettings.lastFailureKey) == nil)
+        await env.tearDown()
+    }
+
+    // A failure that arrives after the user switched HD off (the engine was winding down) must not
+    // raise the warning, in this session or the next. Red while handleHDFailure sets it regardless.
+    @Test func aLateFailureAfterSwitchingHDOffRaisesNoWarning() async throws {
+        let probe = RecoveryProbe()
+        let box = EngineBox()
+        let env = try makeScriptedEnv(probe: probe, failingCalls: [], box: box)
+        try await env.loadAndPickBigChapter()
+        env.session.play()
+        #expect(await waitUntil { probe.enqueued > 0 }, "HD never started speaking")
+        env.session.setHDVoiceEnabled(false)
+        let engine = try #require(box.engine)
+        engine.onFailure?("late: output lost")
+        #expect(env.session.hdNotice == nil, "warning shown for a failure after HD was switched off: \(env.session.hdNotice ?? "")")
+        #expect(UserDefaults.standard.string(forKey: HDVoiceSettings.lastFailureKey) == nil)
+        #expect(env.session.hdVoiceEnabled == false)
         await env.tearDown()
     }
 }
