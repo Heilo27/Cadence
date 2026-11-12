@@ -86,6 +86,10 @@ final class PocketSpeechEngine: SpeechEngine {
     private var sentenceEnds: [Int] = []
     private var producerDone = false
     private var isPaused = false
+    /// Tasks parked until playback resumes or the run ends. While paused nothing they poll for can
+    /// change (the played-frame counter is frozen), so they sleep on this instead of waking every
+    /// 40 / 150 ms (TASK-032).
+    private var resumeWaiters: [CheckedContinuation<Void, Never>] = []
     private var didBegin = false
     private var rate = 1.0
 
@@ -173,6 +177,7 @@ final class PocketSpeechEngine: SpeechEngine {
     func resume() {
         NarrationTrace.shared.record("hd resume")
         isPaused = false
+        wakeResumeWaiters()
         output.resume()
     }
 
@@ -277,6 +282,10 @@ final class PocketSpeechEngine: SpeechEngine {
             let played = output.playedFrames
             let unfinished = sentenceEnds.filter { $0 > played }.count
             if unfinished < config.lookAheadSentences { return }
+            if isPaused {
+                await waitUntilResumed()
+                continue
+            }
             try await Task.sleep(for: config.backPressurePoll)
         }
     }
@@ -408,7 +417,27 @@ final class PocketSpeechEngine: SpeechEngine {
                 fail(run: run, reason: "HD Voice: playback stalled.", trace: "playback stalled")
                 return
             }
+
+            // Paused: the played counter is frozen and no word can arrive, so sleep until resume
+            // instead of ticking. The stall clocks must restart, or a long pause would read as a stall.
+            if isPaused {
+                await waitUntilResumed()
+                lastProgress = .now
+                starvedSince = nil
+            }
         }
+    }
+
+    private func waitUntilResumed() async {
+        guard isPaused else { return }
+        await withCheckedContinuation { resumeWaiters.append($0) }
+    }
+
+    private func wakeResumeWaiters() {
+        guard !resumeWaiters.isEmpty else { return }
+        let waiters = resumeWaiters
+        resumeWaiters.removeAll()
+        for w in waiters { w.resume() }
     }
 
     // MARK: Completion and failure
@@ -441,6 +470,7 @@ final class PocketSpeechEngine: SpeechEngine {
         output.stop()
         isSpeaking = false
         isPaused = false
+        wakeResumeWaiters()
         didBegin = false
         producerDone = false
         marks.removeAll()

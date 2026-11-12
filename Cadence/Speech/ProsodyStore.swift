@@ -169,10 +169,20 @@ actor ProsodyStore {
         if Date.now.timeIntervalSince(lastFlush) > 1.0 { flush() }
     }
 
-    private static func key(_ sentence: String) -> String {
+    /// Lowercase hex SHA-256 of the trimmed sentence. The on-disk map is keyed by this string, so the
+    /// output must never change. Hex comes from a lookup table: `String(format:)` per byte cost ~17 us
+    /// a key (host, -O), ~36x slower, and the pass calls this several times per sentence.
+    static func key(_ sentence: String) -> String {
         let normalized = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
         let digest = SHA256.hash(data: Data(normalized.utf8))
-        return digest.compactMap { String(format: "%02x", $0) }.joined()
+        let hex = Array("0123456789abcdef".utf8)
+        var out = [UInt8]()
+        out.reserveCapacity(64)
+        for byte in digest {
+            out.append(hex[Int(byte >> 4)])
+            out.append(hex[Int(byte & 0x0F)])
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 }
 
