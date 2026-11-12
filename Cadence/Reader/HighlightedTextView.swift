@@ -261,6 +261,32 @@ private struct ParagraphText: View {
     /// the start of a scroll never counts; the press is cancelled if the finger moves, so it never
     /// fights the scroll view's drag.
     static let holdDuration = 0.5
+    /// How far the finger may travel after the hold completes and still count as holding (the same slop
+    /// the press itself allows before the hold completes).
+    static let holdSlop: CGFloat = 10
+
+    /// The paragraph's own size, to tell a hold on the text from one that landed beside it.
+    @State private var size: CGSize = .zero
+
+    /// A touch-and-hold (RDR-1 AC3): the finger stays down for `holdDuration`, and the move happens when
+    /// it lifts, so a hold that turns into a drag can still be a scroll and move nothing.
+    private var hold: some Gesture {
+        LongPressGesture(minimumDuration: Self.holdDuration, maximumDistance: Self.holdSlop)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onEnded { value in
+                guard case .second(true, let drag?) = value,
+                      Self.holdCounts(startedAt: drag.startLocation, travelled: drag.translation, in: size)
+                else { return }
+                onLongPressWord(paragraph.firstID)
+            }
+    }
+
+    /// Whether a finished hold moves the place: it began on the paragraph's text, not in the margin
+    /// beside it (the touch is delivered to the paragraph from anywhere across the page width), and the
+    /// finger did not drag after the hold completed.
+    static func holdCounts(startedAt start: CGPoint, travelled: CGSize, in size: CGSize) -> Bool {
+        CGRect(origin: .zero, size: size).contains(start) && hypot(travelled.width, travelled.height) <= holdSlop
+    }
 
     var body: some View {
         if paragraph.text.trimmingCharacters(in: .whitespacesAndNewlines) == HTMLText.sceneBreak {
@@ -279,7 +305,8 @@ private struct ParagraphText: View {
                 settings: settings
             ))
             .contentShape(Rectangle())
-            .onLongPressGesture(minimumDuration: Self.holdDuration) { onLongPressWord(paragraph.firstID) }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            .gesture(hold)
             .onTapGesture { onTap() }
             .accessibilityAction(named: Text("Read from here")) { onReadFromWord(paragraph.firstID) }
         }

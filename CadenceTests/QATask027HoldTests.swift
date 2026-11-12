@@ -1,5 +1,6 @@
 import Testing
 import SwiftUI
+import SwiftData
 import UIKit
 @testable import Cadence
 
@@ -98,6 +99,116 @@ struct QATask027HoldGuardTests {
     }
 }
 
+/// A real session over a three-chapter book whose chapters each have three paragraphs of 5, 4 and 6 words
+/// ("c{k}p{i}w{j}"), so a paragraph's first word is a literal: 0, 5, 9.
+@MainActor
+private struct ParagraphBook {
+    let container: ModelContainer
+    let book: Book
+    let file: URL
+    let session: ReadingSession
+
+    static func epub() -> Data {
+        func xhtml(_ k: Int) -> Data {
+            let counts = [5, 4, 6]
+            let body = counts.enumerated().map { i, n in
+                "<p>" + (0..<n).map { "c\(k)p\(i)w\($0)" }.joined(separator: " ") + "</p>"
+            }.joined()
+            return Data("<html><body>\(body)</body></html>".utf8)
+        }
+        let container = """
+        <?xml version="1.0"?><container><rootfiles><rootfile full-path="content.opf" \
+        media-type="application/oebps-package+xml"/></rootfiles></container>
+        """
+        let opf = """
+        <?xml version="1.0"?><package><metadata><dc:title>QA</dc:title><dc:creator>QA</dc:creator></metadata>\
+        <manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>\
+        <item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>\
+        <item id="c3" href="c3.xhtml" media-type="application/xhtml+xml"/></manifest>\
+        <spine><itemref idref="c1"/><itemref idref="c2"/><itemref idref="c3"/></spine></package>
+        """
+        return TestEPUBBuilder.storedZip([
+            ("META-INF/container.xml", Data(container.utf8)), ("content.opf", Data(opf.utf8)),
+            ("c1.xhtml", xhtml(1)), ("c2.xhtml", xhtml(2)), ("c3.xhtml", xhtml(3)),
+        ])
+    }
+
+    init() throws {
+        container = try ModelContainer(for: Schema([Book.self, ReadingProgress.self, Bookmark.self]),
+                                        configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        try FileManager.default.createDirectory(at: URL.booksDirectory, withIntermediateDirectories: true)
+        let name = "qa027-\(UUID().uuidString).epub"
+        file = URL.booksDirectory.appendingPathComponent(name)
+        try Self.epub().write(to: file)
+        book = Book(title: "QA", author: "QA", storedFilename: name)
+        container.mainContext.insert(book)
+        try container.mainContext.save()
+        session = ReadingSession(book: book, context: container.mainContext, library: LibraryStore())
+    }
+
+    func tearDown() { session.stopAudio(); try? FileManager.default.removeItem(at: file) }
+}
+
+/// SEAM TESTS, not touch-driven ones: they call `ReaderHold.complete`, the function the view's long-press
+/// closure calls, and prove the scroll guard sits in it. That the gesture reaches it from a real finger is
+/// covered by the UI suites (TapAndHoldUITests, QATask027AttackUITests).
+@MainActor
+struct QATask027HoldSeamTests {
+    private let t0 = ContinuousClock.now
+
+    /// OC-027-G1a . RDR-1 AC3 . class:negative
+    /// Given the finger is dragging the page, when a hold completes on the paragraph starting at word 5, then the
+    /// saved place and the highlighted word stay at 2.
+    /// Red if: `ReaderHold.complete` seeks without asking the chrome guard.
+    @Test func aCompletedHoldWhileScrollingLeavesThePlaceWhereItWas() async throws {
+        let f = try ParagraphBook()
+        await f.session.load()
+        f.session.seekToWord(2)
+        let chrome = ReaderChromeModel()
+        chrome.contentAppeared(now: t0)
+        chrome.scrollPhaseChanged(from: .tracking, to: .interacting, now: t0 + .seconds(5))
+        ReaderHold.complete(word: 5, chrome: chrome, session: f.session)
+        #expect(f.session.highlightedTokenIndex == 2)
+        #expect(f.book.progress?.wordIndex == 2)
+        f.tearDown()
+    }
+
+    /// OC-027-G1b . RDR-1 AC3 . class:happy
+    /// Given a page at rest, when a hold completes on the paragraph starting at word 5, then the highlighted word and
+    /// the saved place are both 5, and the bars are as they were.
+    /// Red if: the hold never seeks.
+    @Test func aCompletedHoldOnAPageAtRestMovesTheSavedPlace() async throws {
+        let f = try ParagraphBook()
+        await f.session.load()
+        f.session.seekToWord(2)
+        let chrome = ReaderChromeModel()
+        chrome.contentAppeared(now: t0)
+        chrome.scrollPhaseChanged(from: .idle, to: .tracking, now: t0 + .seconds(5))
+        let shown = chrome.isShown
+        ReaderHold.complete(word: 5, chrome: chrome, session: f.session)
+        #expect(f.session.highlightedTokenIndex == 5)
+        #expect(f.book.progress?.wordIndex == 5)
+        #expect(chrome.isShown == shown)
+        f.tearDown()
+    }
+
+    /// OC-027-G1c . RDR-1 AC3 . class:negative
+    /// Given the finger that caught a coasting page, when its hold completes, then the place stays at 2.
+    /// Red if: the `touchStoppedFling` term leaves the guard.
+    @Test func aCompletedHoldByTheFingerThatCaughtAFlingLeavesThePlace() async throws {
+        let f = try ParagraphBook()
+        await f.session.load()
+        f.session.seekToWord(2)
+        let chrome = ReaderChromeModel()
+        chrome.contentAppeared(now: t0)
+        chrome.scrollPhaseChanged(from: .interacting, to: .decelerating, now: t0 + .seconds(4))
+        chrome.scrollPhaseChanged(from: .decelerating, to: .tracking, now: t0 + .seconds(5))
+        ReaderHold.complete(word: 5, chrome: chrome, session: f.session)
+        #expect(f.session.highlightedTokenIndex == 2)
+        f.tearDown()
+    }
+}
+
 /// The VoiceOver path: hosts the real `HighlightedTextView` and reads its accessibility tree, the same tree
 /// VoiceOver walks, then performs the "Read from here" action it finds.
 @MainActor
@@ -185,5 +296,39 @@ struct QATask027VoiceOverActionTests {
             #expect(longPressed.isEmpty)
             #expect(tapped == 0)
         }
+    }
+
+    /// OC-027-G2 . RDR-1 AC5 . class:happy
+    /// Given the whole reader open on a three-paragraph chapter (paragraphs start at words 0, 5, 9), when VoiceOver's
+    /// "Read from here" on the third paragraph is performed, then the SAVED place is word 9.
+    /// Red if: the reader's `onReadFromWord` stops reaching `session.seekToWord` (nothing saved, or the wrong word).
+    @Test func readFromHereOnTheThirdParagraphMovesTheSavedPlace() async throws {
+        let f = try ParagraphBook()
+        let library = LibraryStore()
+        Self.enableAccessibilityTree()
+        let host = UIHostingController(rootView: ReaderContainerView(book: f.book)
+            .modelContainer(f.container)
+            .environment(library))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+
+        var readFromHere: [(String, UIAccessibilityCustomAction)] = []
+        var found: [(String, UIAccessibilityCustomAction)] = []
+        for _ in 0..<40 {
+            try await Task.sleep(for: .milliseconds(250))
+            host.view.layoutIfNeeded()
+            found = []
+            var seen = Set<ObjectIdentifier>()
+            customActions(in: host.view as Any, into: &found, seen: &seen)
+            readFromHere = found.filter { $0.0 == "Read from here" }
+            if readFromHere.count == 3 { break }
+        }
+        #expect(readFromHere.count == 3, "found actions: \(found.map(\.0))")
+        guard readFromHere.count == 3 else { f.tearDown(); return }
+        #expect((f.book.progress?.wordIndex ?? 0) == 0)
+        _ = readFromHere[2].1.actionHandler?(readFromHere[2].1)
+        #expect(f.book.progress?.wordIndex == 9)
+        f.tearDown()
     }
 }

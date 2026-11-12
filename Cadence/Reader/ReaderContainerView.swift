@@ -70,6 +70,15 @@ struct ReaderContainerView: View {
 
 }
 
+/// What a finished touch-and-hold does (RDR-1 AC3). A named seam so the guard is testable without a touch.
+enum ReaderHold {
+    /// Moves playback and the place to `word` unless the touch is part of a scroll. The bars are untouched.
+    @MainActor
+    static func complete(word: Int, chrome: ReaderChromeModel, session: ReadingSession) {
+        if chrome.longPressMovesPlace() { session.seekToWord(word) }
+    }
+}
+
 /// The live reader content. Kept as its own view with `@Bindable var session` so
 /// SwiftUI reliably observes every session property it reads — most importantly
 /// `highlightedTokenIndex`, which drives the word highlight during playback.
@@ -177,7 +186,7 @@ private struct ReaderContentView: View {
     /// A touch-and-hold on a paragraph (`word` is its first word): moves playback and the place there,
     /// unless the touch is part of a scroll. The bars stay as they are.
     private func handleLongPress(word: Int) {
-        if chrome.longPressMovesPlace() { session.seekToWord(word) }
+        ReaderHold.complete(word: word, chrome: chrome, session: session)
     }
 
     /// A bar fades by opacity, stays in the layout, and takes no touches or accessibility focus while

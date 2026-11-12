@@ -113,6 +113,27 @@ final class TapAndHoldUITests: XCTestCase {
         page(0.7).tap()                              // on text, bars hidden: shows
         XCTAssertTrue(waitBars(true, 8), "a tap on hidden bars did not show them")
         XCTAssertEqual(try readWord(), before, "a plain tap moved the place")
+
+        // The same taps while narrating must not move playback either (the old tap seeked to the paragraph tapped).
+        ensureBars()
+        app.buttons["Play"].firstMatch.tap()
+        let start = try readWord()
+        var spoken = start
+        let end = Date().addingTimeInterval(45)
+        while Date() < end, spoken < start + 40 {
+            sleep(2)
+            if let w = wordIndex { spoken = w } else if let w = try? readWord() { spoken = w }
+        }
+        try XCTSkipIf(spoken < start + 40, "narration never advanced on this simulator (the silent half above ran)")
+        ensureBarsHidden()
+        page(0.2).tap()                              // bars hidden: shows
+        _ = waitBars(true, 6)
+        sleep(1)
+        page(0.2).tap()                              // bars showing: hides (the old code seeked back to the top paragraph here)
+        _ = waitBars(false, 6)
+        let narrating = try readWord()
+        XCTAssertGreaterThanOrEqual(narrating, spoken, "a plain tap while narrating moved playback back (\(spoken) -> \(narrating))")
+        XCTAssertLessThan(narrating, spoken + 80, "narration jumped far forward after a tap (\(spoken) -> \(narrating))")
     }
 
     /// OC-027-U2 · RDR-1 AC3 · A touch-and-hold on text with the bars hidden moves the place to that paragraph and
@@ -149,7 +170,9 @@ final class TapAndHoldUITests: XCTestCase {
         let before = try readWord()
         hold(at: 0.7)
         let held = try readWord()
-        XCTAssertGreaterThan(held, before + 5, "the hold did not move the place")
+        // The top word is mid-paragraph and a hold sets a paragraph start, so the place can move down as well as up
+        // when the held paragraph already spans the top of the page. Nothing else moves a silent reader's place.
+        XCTAssertNotEqual(held, before, "the hold did not move the place")
         sleep(1)
         app.terminate()
         app.launch()

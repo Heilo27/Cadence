@@ -138,11 +138,7 @@ final class QATask027AttackUITests: XCTestCase {
         page(0.01, 0.6).press(forDuration: 1.2)
         sleep(1)
         let after = try readWord()
-        // KNOWN DEFECT D1 (Worf, TASK-027): a hold in the LEFT margin seeks to the paragraph at that height.
-        // Expected-failure so the suite stays green; when D1 is fixed this goes red on purpose: delete the wrapper.
-        XCTExpectFailure("D1: left-margin hold moves the place") {
-            XCTAssertEqual(after, before, "a hold on the margin moved the place (\(before) -> \(after))")
-        }
+        XCTAssertEqual(after, before, "a hold on the margin moved the place (\(before) -> \(after))")
     }
 
     /// OC-027-A4 · RDR-1 AC3 · A hold on the bars (bars showing) moves nothing.
@@ -172,8 +168,7 @@ final class QATask027AttackUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(after, spoken, "a drag moved playback back (\(spoken) -> \(after))")
     }
 
-    /// OC-027-A6 · RDR-1 AC3 · A hold that completes (0.5 s) and then drags: the hold has already fired.
-    /// Reports what happens; a seek here means "a hold that ends in a scroll" moved the place.
+    /// OC-027-A6 · RDR-1 AC3 · A hold that completes (0.5 s) and then drags: the move happens at finger-up, and a drag cancels it.
     /// Red if: playback is moved to the held paragraph although the finger then scrolled the page.
     func testAHoldThatEndsInADragMovesNothing() throws {
         try readSilentlyIntoChapter3()
@@ -182,11 +177,7 @@ final class QATask027AttackUITests: XCTestCase {
         page(0.5, 0.2).press(forDuration: 1.0, thenDragTo: page(0.5, 0.6), withVelocity: .slow, thenHoldForDuration: 0.3)
         sleep(1)
         let after = try readWord()
-        // KNOWN DEFECT D2 (Worf, TASK-027): the hold fires at 0.5 s while the finger is down, so a later drag cannot cancel it.
-        // Expected-failure pending a decision (amend FRD AC3 or defer the seek to finger-up); delete the wrapper when settled.
-        XCTExpectFailure("D2: hold-then-drag moves playback back") {
-            XCTAssertGreaterThanOrEqual(after, spoken, "a hold that ended in a drag moved playback back (\(spoken) -> \(after))")
-        }
+        XCTAssertGreaterThanOrEqual(after, spoken, "a hold that ended in a drag moved playback back (\(spoken) -> \(after))")
     }
 
     /// OC-027-A7 · RDR-1 AC2/AC3 · A tap straight after a fling does nothing (bars stay hidden, place unmoved).
@@ -198,4 +189,5 @@ final class QATask027AttackUITests: XCTestCase {
         page(0.5, 0.6).tap()
         XCTAssertFalse(barsShown, "a tap right after a fling showed the bars")
     }
+
 }
