@@ -43,6 +43,7 @@ struct PlaybackBar: View {
 
             HStack(spacing: 28) {
                 controlButton("backward.end.fill", label: "Previous chapter") {
+                    NarrationTrace.shared.record("ui tap Previous chapter")   // TASK-029
                     session.previousChapter()
                 }
 
@@ -83,6 +84,7 @@ struct PlaybackBar: View {
                 .accessibilityLabel("Voice: \(session.voiceGender.displayName)")
 
                 controlButton("forward.end.fill", label: "Next chapter") {
+                    NarrationTrace.shared.record("ui tap Next chapter")   // TASK-029
                     session.nextChapter()
                 }
             }
