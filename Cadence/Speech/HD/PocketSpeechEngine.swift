@@ -47,6 +47,10 @@ final class PocketSpeechEngine: SpeechEngine {
     var onFinishChapter: (() -> Void)?
     var onFailure: ((String) -> Void)?
     var onDidBeginAudio: (() -> Void)?
+    /// True once the current `speak` got audio out. Unlike `didBegin` it survives the teardown a
+    /// failure performs, so the failure callback can tell "failed mid-narration" (worth another try)
+    /// from "never produced a sound" (will fail again). Cleared by `speak` and `releaseModels`.
+    private(set) var deliveredAudio = false
 
     // MARK: State
 
@@ -133,6 +137,7 @@ final class PocketSpeechEngine: SpeechEngine {
     func speak(text: String, tokens: [WordToken], from startTokenIndex: Int,
                rate: Double, gender: VoiceGender) {
         stop()
+        deliveredAudio = false
         let sentences = SentenceChunker.sentences(text: text, tokens: tokens, from: startTokenIndex)
         guard !sentences.isEmpty else {
             // Nothing to say. Report it asynchronously, like the Apple engine, so the caller
@@ -216,6 +221,7 @@ final class PocketSpeechEngine: SpeechEngine {
         warmTask?.cancel()
         warmTask = nil
         isWarm = false
+        deliveredAudio = false
         let synth = synthesizer
         Task { await synth.shutdown() }
     }
@@ -348,6 +354,7 @@ final class PocketSpeechEngine: SpeechEngine {
         output.enqueue(planned.samples)
         scheduledFrames += planned.samples.count
         sentenceEnds.append(scheduledFrames)
+        deliveredAudio = true
         if !didBegin {
             didBegin = true
             onDidBeginAudio?()
