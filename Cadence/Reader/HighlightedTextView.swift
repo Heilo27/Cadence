@@ -56,7 +56,10 @@ struct HighlightedTextView: View {
                     ForEach(paragraphs) { para in
                         ParagraphText(
                             paragraph: para,
-                            highlightedTokenIndex: highlightedTokenIndex,
+                            // Only the paragraph holding the spoken word gets it. Every other paragraph is
+                            // handed the same "none" each word, so SwiftUI sees unchanged input and does not
+                            // rebuild its attributed string (TASK-032).
+                            highlightedTokenIndex: para.contains(highlightedTokenIndex) ? highlightedTokenIndex : -1,
                             settings: settings,
                             onTap: onTap,
                             onLongPressWord: onLongPressWord,
@@ -328,8 +331,16 @@ private struct ParagraphText: View {
 /// spoken word's character range — not a reconstruction from stripped word
 /// tokens, which dropped all punctuation. Extracted + non-private for testing.
 enum AttributedTextBuilder {
+    #if DEBUG
+    /// Counts calls, so a test can prove how many paragraphs a spoken word re-renders (TASK-032).
+    nonisolated(unsafe) static var buildCount = 0
+    #endif
+
     static func build(text: String, tokens: [WordToken], highlightedTokenIndex: Int,
                       settings: ReaderSettings) -> AttributedString {
+        #if DEBUG
+        buildCount += 1
+        #endif
         var str = AttributedString(text)
         let baseFont = UIFont(name: settings.fontName, size: settings.fontSize)
             ?? .systemFont(ofSize: settings.fontSize)
