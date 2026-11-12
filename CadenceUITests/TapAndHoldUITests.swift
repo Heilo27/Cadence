@@ -144,6 +144,59 @@ final class TapAndHoldUITests: XCTestCase {
         holdYBarsShowing * app.frame.height < nextButton.frame.minY - 8
     }
 
+
+    /// A point in the app window by absolute x, y in points.
+    private func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+    }
+
+    /// Reads the place until two reads 4 s apart agree: a silent scroll saves on a debounce, so an immediate read can be stale.
+    private func settledWord() throws -> Int {
+        var last = try readWord()
+        for _ in 0..<6 {
+            ensureBarsHidden(); sleep(4)
+            let now = try readWord()
+            if now == last { return now }
+            last = now
+        }
+        return last
+    }
+
+    /// A one-line prose paragraph on screen, clear of both bars, with the screen y of its line. Its last (only) line is
+    /// short, so the ragged-right gap beside it is empty text column. The paragraph's own accessibility frame spans the
+    /// whole column (it reports the same width as a full line), so the width cannot say the line is short; the text can:
+    /// at most 30 characters on one line (the frame is one line high) ends well short of the right edge. Headings carry
+    /// no closing punctuation and prose does, so only prose is taken. The label is unique, so it finds the paragraph again.
+    private func shortParagraphOnScreen() -> (label: String, y: CGFloat)? {
+        let h = app.frame.height
+        for e in app.staticTexts.allElementsBoundByIndex {
+            let label = e.label, f = e.frame
+            guard label.count >= 8, label.count <= 30, f.height < 30, let last = label.last,
+                  ".!?\"\u{201D}".contains(last),
+                  !label.hasPrefix("\u{2699}"), !label.hasPrefix("Chapter ") else { continue }
+            if f.midY > 0.2 * h, f.midY < 0.8 * h { return (label, f.midY) }
+        }
+        return nil
+    }
+
+    /// Scrolls the page (a silent drag moves nothing but the page) until a short one-line paragraph is on screen. Where the
+    /// page rests after the silent scroll differs from run to run, so it looks forward first, then back toward the start
+    /// of the chapter, where the earlier short paragraphs are.
+    private func scrollToShortParagraph() throws -> String {
+        func drag(forward: Bool) {
+            ensureBarsHidden()
+            let (from, to) = forward ? (page(0.75), page(0.45)) : (page(0.3), page(0.6))
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.4)
+            sleep(2)
+        }
+        if let found = shortParagraphOnScreen() { return found.label }
+        for forward in [true, true, true] + [Bool](repeating: false, count: 14) {
+            drag(forward: forward)
+            if let found = shortParagraphOnScreen() { return found.label }
+        }
+        return try XCTUnwrap(shortParagraphOnScreen()?.label, "no short one-line paragraph on screen after scrolling the chapter\n\(app.debugDescription)")
+    }
+
     // MARK: tests
 
     /// OC-027-U1 · RDR-1 AC3 / RDR-2 AC5 · A plain tap on text, bars showing, hides them and moves nothing; the next
@@ -238,5 +291,39 @@ final class TapAndHoldUITests: XCTestCase {
             readPlace: { try readWord() },
             moved: { place in defer { latestPlace = place }; return place < latestPlace })
         XCTAssertNotNil(held, "the hold did not move playback back at any height (spoken \(spoken))")
+    }
+
+    /// OC-027-W1 · RDR-1 AC3 (W-5) · A hold in the empty gap to the right of a paragraph's short line, inside the text
+    /// column, moves the place to that paragraph: the paragraph owns the whole column width, not just its widest line.
+    /// Control at the same height: a hold in the left margin (x < 24) is outside the column and moves nothing, so the
+    /// move below is the gap and not a hold that works anywhere on the row.
+    /// Red if the paragraph's frame hugs its text (the `.frame(maxWidth: .infinity, alignment: .leading)` is dropped):
+    /// the gap then belongs to no paragraph and the hold does nothing.
+    /// Named to sort after the others on purpose: the tests share one saved place and the fixed hold heights above
+    /// are tuned to where the earlier ones leave it; this one moves the place to a paragraph mid-page, so it runs last.
+    func testHoldInTheGapBesideAShortLineMovesThePlace() throws {
+        try readSilentlyIntoChapter3()
+        let label = try scrollToShortParagraph()
+        let before = try settledWord()
+        ensureBarsHidden()
+        let w = app.frame.width
+        let line = app.staticTexts.matching(NSPredicate(format: "label == %@", label)).firstMatch
+        XCTAssertTrue(line.exists, "the short paragraph \"\(label)\" left the screen while settling")
+        let y = line.frame.midY
+        XCTAssertTrue(y > 0.2 * app.frame.height && y < 0.8 * app.frame.height, "the short paragraph moved off the held band (y \(y))")
+
+        // Control: the left margin, same height. Nothing there is text.
+        point(8, y).press(forDuration: 1.2)
+        sleep(1)
+        XCTAssertEqual(try readWord(), before, "control: a hold in the left margin (x 8, y \(y)) moved the place")
+
+        // The gap: well right of one short line (30 characters at most), still inside the column (x < w - 24).
+        let gapX = w - 36
+        ensureBarsHidden()
+        point(gapX, y).press(forDuration: 1.2)
+        sleep(1)
+        let after = try readWord()
+        XCTAssertGreaterThan(after, before,
+            "a hold in the gap beside \"\(label)\" (x \(gapX), y \(y), column ends at \(w - 24)) did not move the place to that paragraph (\(before) -> \(after))")
     }
 }
