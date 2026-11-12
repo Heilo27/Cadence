@@ -70,12 +70,21 @@ struct ReaderContainerView: View {
 
 }
 
-/// What a finished touch-and-hold does (RDR-1 AC3). A named seam so the guard is testable without a touch.
+/// What a touch-and-hold does (RDR-1 AC3). A named seam so the guard is testable without a touch.
+/// Eligibility is decided when the hold is recognised, never when the finger lifts.
 enum ReaderHold {
-    /// Moves playback and the place to `word` unless the touch is part of a scroll. The bars are untouched.
+    /// The 0.5 s press succeeded: decide whether this hold may move the place (not while the finger is
+    /// scrolling the page or has caught a coasting one).
+    @MainActor
+    static func recognised(chrome: ReaderChromeModel) {
+        chrome.holdRecognised()
+    }
+
+    /// The finger lifted: moves playback and the place to `word` only if the hold was allowed to when it
+    /// was recognised. The bars are untouched.
     @MainActor
     static func complete(word: Int, chrome: ReaderChromeModel, session: ReadingSession) {
-        if chrome.longPressMovesPlace() { session.seekToWord(word) }
+        if chrome.holdMovesPlace() { session.seekToWord(word) }
     }
 }
 
@@ -111,7 +120,8 @@ private struct ReaderContentView: View {
                     onVisibleTopWord: { session.noteSilentScroll(toWord: $0) },
                     onScrollPhaseChange: { old, new in
                         chrome.scrollPhaseChanged(from: old, to: new, now: .now)
-                    }
+                    },
+                    onHoldRecognised: { ReaderHold.recognised(chrome: chrome) }
                 )
                 // One reader per chapter: every piece of its state (scroll position, measured frames,
                 // the last reported word) belongs to that chapter, so none of it can leak into the next.

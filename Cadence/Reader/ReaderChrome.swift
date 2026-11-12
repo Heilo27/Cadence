@@ -52,6 +52,9 @@ final class ReaderChromeModel {
     /// The current touch began while the page was coasting: it is stopping the fling, so the tap
     /// that may follow it is not a tap.
     private var touchStoppedFling = false
+    /// Whether the touch-and-hold now in progress may move the place, decided the moment the hold was
+    /// recognised (`holdRecognised`) and used when the finger lifts (`holdMovesPlace`). Nil: no hold.
+    private var holdAllowed: Bool?
 
     /// What the views show. VoiceOver users can always reach the controls.
     var isShown: Bool { visible || voiceOverRunning }
@@ -160,6 +163,20 @@ final class ReaderChromeModel {
     /// Unlike a tap it needs no quiet window: it has already been held for its full duration.
     func longPressMovesPlace() -> Bool {
         !(touchStoppedFling || inMotion)
+    }
+
+    /// The half-second press succeeded: decide now whether this hold may move the place. By the time the
+    /// finger lifts the page may report idle, which would hide that the hold began by catching a coasting
+    /// page, so the answer is taken here and kept (RDR-1 AC3).
+    func holdRecognised() {
+        holdAllowed = longPressMovesPlace()
+    }
+
+    /// The finger lifted after a recognised hold: the answer decided at recognition, once. A hold that
+    /// was never recognised never moves the place.
+    func holdMovesPlace() -> Bool {
+        defer { holdAllowed = nil }
+        return holdAllowed ?? false
     }
 
     // MARK: Private

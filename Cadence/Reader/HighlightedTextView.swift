@@ -28,6 +28,9 @@ struct HighlightedTextView: View {
     /// Called on every scroll phase change (finger down, drag, fling, stop), so the reader chrome can
     /// tell a tap from the touches that belong to a scroll.
     var onScrollPhaseChange: ((ScrollPhase, ScrollPhase) -> Void)?
+    /// The 0.5 s press of a touch-and-hold succeeded (finger still down): the moment its eligibility is
+    /// decided, before the finger lifts (RDR-1 AC3).
+    var onHoldRecognised: (() -> Void)?
 
     @Environment(\.scenePhase) private var scenePhase
     /// Drives the restore scroll on open (`scrollTo`).
@@ -57,7 +60,8 @@ struct HighlightedTextView: View {
                             settings: settings,
                             onTap: onTap,
                             onLongPressWord: onLongPressWord,
-                            onReadFromWord: onReadFromWord
+                            onReadFromWord: onReadFromWord,
+                            onHoldRecognised: onHoldRecognised
                         )
                         .id(para.id)
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.contentSpace)) } action: { frame in
@@ -256,6 +260,7 @@ private struct ParagraphText: View {
     let onTap: () -> Void
     let onLongPressWord: (Int) -> Void
     let onReadFromWord: (Int) -> Void
+    let onHoldRecognised: (() -> Void)?
 
     /// How long the finger must stay down. Longer than the system's default press so a slow tap or
     /// the start of a scroll never counts; the press is cancelled if the finger moves, so it never
@@ -272,6 +277,7 @@ private struct ParagraphText: View {
     /// it lifts, so a hold that turns into a drag can still be a scroll and move nothing.
     private var hold: some Gesture {
         LongPressGesture(minimumDuration: Self.holdDuration, maximumDistance: Self.holdSlop)
+            .onEnded { _ in onHoldRecognised?() }
             .sequenced(before: DragGesture(minimumDistance: 0))
             .onEnded { value in
                 guard case .second(true, let drag?) = value,
