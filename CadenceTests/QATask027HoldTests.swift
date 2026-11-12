@@ -230,6 +230,88 @@ struct QATask027HoldSeamTests {
         #expect(f.book.progress?.wordIndex == 2)
         f.tearDown()
     }
+
+    /// OC-027-G5 . RDR-1 AC3 . class:negative
+    /// Given a page at rest and a hold that was never recognised (no 0.5 s press happened), when `complete` runs
+    /// anyway, then the saved place stays at 2: a hold that was never recognised never moves the place.
+    /// Red if: `holdMovesPlace` defaults to true when no hold was recognised, or `complete` falls back to the live guard.
+    @Test func aCompletionWithNoRecognitionLeavesThePlaceEvenOnAPageAtRest() async throws {
+        let f = try ParagraphBook()
+        await f.session.load()
+        f.session.seekToWord(2)
+        let chrome = ReaderChromeModel()
+        chrome.contentAppeared(now: t0)
+        chrome.scrollPhaseChanged(from: .idle, to: .tracking, now: t0 + .seconds(5))
+        ReaderHold.complete(word: 5, chrome: chrome, session: f.session)
+        #expect(f.session.highlightedTokenIndex == 2)
+        #expect(f.book.progress?.wordIndex == 2)
+        f.tearDown()
+    }
+
+    /// OC-027-G6 . RDR-1 AC3 . class:boundary
+    /// Given one recognised hold that completed (moved to word 5) and the place then put back at 2, when a second
+    /// completion arrives with no fresh recognition, then the place stays at 2: one recognition buys one move.
+    /// Red if: the latch is never cleared after use.
+    @Test func oneRecognitionBuysExactlyOneMove() async throws {
+        let f = try ParagraphBook()
+        await f.session.load()
+        f.session.seekToWord(2)
+        let chrome = ReaderChromeModel()
+        chrome.contentAppeared(now: t0)
+        chrome.scrollPhaseChanged(from: .idle, to: .tracking, now: t0 + .seconds(5))
+        ReaderHold.recognised(chrome: chrome)
+        ReaderHold.complete(word: 5, chrome: chrome, session: f.session)
+        #expect(f.session.highlightedTokenIndex == 5)
+        f.session.seekToWord(2)
+        ReaderHold.complete(word: 9, chrome: chrome, session: f.session)
+        #expect(f.session.highlightedTokenIndex == 2)
+        #expect(f.book.progress?.wordIndex == 2)
+        f.tearDown()
+    }
+
+    /// OC-027-G7 . RDR-1 AC3 . class:negative
+    /// Given a hold recognised on a page at rest whose finger-up was rejected (margin start or a drag after the hold,
+    /// so `complete` never ran: the allow is left set), when the next touch catches a coasting page and holds, then
+    /// that hold moves nothing: a fresh recognition replaces the stale allow.
+    /// Red if: `holdRecognised` keeps an earlier allow (for example `holdAllowed = holdAllowed ?? ...`).
+    @Test func aFreshRecognitionReplacesAStaleAllow() async throws {
+        let f = try ParagraphBook()
+        await f.session.load()
+        f.session.seekToWord(2)
+        let chrome = ReaderChromeModel()
+        chrome.contentAppeared(now: t0)
+        chrome.scrollPhaseChanged(from: .idle, to: .tracking, now: t0 + .seconds(5))
+        ReaderHold.recognised(chrome: chrome)
+        chrome.scrollPhaseChanged(from: .tracking, to: .idle, now: t0 + .seconds(6))
+        chrome.scrollPhaseChanged(from: .tracking, to: .interacting, now: t0 + .seconds(7))
+        chrome.scrollPhaseChanged(from: .interacting, to: .decelerating, now: t0 + .seconds(8))
+        chrome.scrollPhaseChanged(from: .decelerating, to: .tracking, now: t0 + .seconds(9))
+        ReaderHold.recognised(chrome: chrome)
+        ReaderHold.complete(word: 5, chrome: chrome, session: f.session)
+        #expect(f.session.highlightedTokenIndex == 2)
+        f.tearDown()
+    }
+
+    /// OC-027-G8 . RDR-1 AC3 . class:boundary
+    /// Given a hold recognised while the finger was dragging (refused) and never completed, when the next touch holds
+    /// on a page at rest and completes, then it moves the place to 5: a stale refusal does not stick.
+    /// Red if: a refusal outlives its hold and blocks the next one.
+    @Test func aStaleRefusalDoesNotBlockTheNextHold() async throws {
+        let f = try ParagraphBook()
+        await f.session.load()
+        f.session.seekToWord(2)
+        let chrome = ReaderChromeModel()
+        chrome.contentAppeared(now: t0)
+        chrome.scrollPhaseChanged(from: .tracking, to: .interacting, now: t0 + .seconds(5))
+        ReaderHold.recognised(chrome: chrome)
+        chrome.scrollPhaseChanged(from: .interacting, to: .idle, now: t0 + .seconds(6))
+        chrome.scrollPhaseChanged(from: .idle, to: .tracking, now: t0 + .seconds(9))
+        ReaderHold.recognised(chrome: chrome)
+        ReaderHold.complete(word: 5, chrome: chrome, session: f.session)
+        #expect(f.session.highlightedTokenIndex == 5)
+        #expect(f.book.progress?.wordIndex == 5)
+        f.tearDown()
+    }
 }
 
 /// The VoiceOver path: hosts the real `HighlightedTextView` and reads its accessibility tree, the same tree
