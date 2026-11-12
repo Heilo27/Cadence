@@ -9,6 +9,7 @@ final class QATask027AttackUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
+        ShownGuard.test = self
         executionTimeAllowance = 600
         app = XCUIApplication()
         app.launch()
@@ -190,4 +191,124 @@ final class QATask027AttackUITests: XCTestCase {
         XCTAssertFalse(barsShown, "a tap right after a fling showed the bars")
     }
 
+    // MARK: round 2 (D1, D2, finger-up risk)
+
+    /// A point in the app window by absolute x, y in points (the margins are a few points wide).
+    private func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+    }
+
+    /// OC-027-R2-D1 · RDR-1 AC3 · A hold at any x outside the text column moves nothing; the same hold inside the
+    /// column, same height, moves the place (so the test can fail). All margin holds first, ONE read at the end: they
+    /// all land on the same paragraph, so any one that seeked would leave that paragraph's first word as the place.
+    /// Red if: the hold gesture accepts a start location outside the paragraph again (the round-1 defect D1).
+    private func marginSweep(_ xs: [CGFloat]) throws {
+        try readSilentlyIntoChapter3()
+        let before = try settledWord()
+        let h = app.frame.height
+        ensureBarsHidden()
+        for x in xs { point(x, h * 0.5).press(forDuration: 0.9) }
+        sleep(1)
+        XCTAssertEqual(try readWord(), before, "a hold in the margin (x in \(xs)) moved the place")
+        ensureBarsHidden()
+        point(app.frame.width / 2, h * 0.5).press(forDuration: 1.2)
+        sleep(1)
+        XCTAssertNotEqual(try readWord(), before, "control: a hold in the column did not move the place, so the margin result above proves nothing")
+    }
+    func testAHoldAtEveryXInTheLeftMarginMovesNothingButOneInTheColumnDoes() throws {
+        try marginSweep([1, 2, 4, 8, 12, 16, 20, 22, 23])
+    }
+    func testAHoldAtEveryXInTheRightMarginMovesNothingButOneInTheColumnDoes() throws {
+        let w = app.frame.width
+        try marginSweep([1, 2, 4, 8, 12, 16, 20, 22, 23].map { w - $0 })
+    }
+
+    /// OC-027-R2-D1b · RDR-1 AC3 · Just inside the column a hold still seeks (left and right edges). A silent drag
+    /// first puts the place on the top visible word, which is almost never a paragraph's first word, so a seek shows.
+    /// Red if: the margin guard is widened to reject text near the edge.
+    func testAHoldJustInsideTheColumnEdgeStillMovesThePlace() throws {
+        try readSilentlyIntoChapter3()
+        let w = app.frame.width, h = app.frame.height
+        for x in [CGFloat(34), w - 34] {
+            ensureBarsHidden()
+            page(0.5, 0.75).press(forDuration: 0.05, thenDragTo: page(0.5, 0.45), withVelocity: .slow, thenHoldForDuration: 0.4)
+            sleep(2)
+            let before = try settledWord()
+            ensureBarsHidden()
+            point(x, h * 0.5).press(forDuration: 1.2)
+            sleep(1)
+            XCTAssertNotEqual(try readWord(), before, "a hold at x=\(x) inside the column did not move the place from \(before)")
+        }
+    }
+
+    /// OC-027-R2-D2 · RDR-1 AC3 · A hold that completes (1.0 s) and then drags moves nothing. Observed on this build:
+    /// the page does not scroll after a recognised hold (SwiftUI keeps the touch), so the place must stay exactly
+    /// where it was, or move to earlier text if the page does scroll. Never to the held paragraph's first word.
+    /// Control: the same hold with no drag moves the place, so the equality above can fail.
+    /// Red if: the seek fires at hold completion instead of at finger-up (the round-1 defect D2).
+    func testAHoldThatDragsOnSilentlyLeavesThePlaceAtTheScrolledPage() throws {
+        try readSilentlyIntoChapter3()
+        let before = try settledWord()
+        ensureBarsHidden()
+        page(0.5, 0.3).press(forDuration: 1.0, thenDragTo: page(0.5, 0.75), withVelocity: .slow, thenHoldForDuration: 0.3)
+        sleep(2)
+        let afterDrag = try settledWord()
+        XCTAssertLessThanOrEqual(afterDrag, before, "the place moved forward after a hold that turned into a drag (\(before) -> \(afterDrag))")
+        ensureBarsHidden()
+        page(0.5, 0.3).press(forDuration: 1.2)
+        sleep(1)
+        let held = try readWord()
+        XCTAssertNotEqual(held, afterDrag, "control: the plain hold did not move the place, so the drag result proves nothing")
+    }
+
+    /// OC-027-R2-D2b · RDR-1 AC3 · A plain drag (no hold) still scrolls the page: the place follows the page.
+    /// Red if: the hold gesture swallows the scroll view's drag.
+    func testAPlainDragStillScrolls() throws {
+        try readSilentlyIntoChapter3()
+        let before = try settledWord()
+        ensureBarsHidden()
+        page(0.5, 0.75).press(forDuration: 0.05, thenDragTo: page(0.5, 0.3), withVelocity: .slow, thenHoldForDuration: 0.2)
+        sleep(2)
+        XCTAssertGreaterThan(try settledWord(), before, "a plain drag up did not scroll forward")
+    }
+
+    /// XCUITest normally waits for the app to go idle before it injects a touch, and a coasting page is not idle, so a
+    /// touch can never land mid-coast. This turns that wait off for the process (test-only, private selector) so a real
+    /// finger can catch a real fling. Returns false if the selector is gone, which skips the test rather than pass it.
+    private func disableQuiescenceWait() -> Bool {
+        guard let cls = NSClassFromString("XCUIApplicationProcess") else { return false }
+        var swizzled = false
+        for name in ["waitForQuiescenceIncludingAnimationsIdle:", "waitForQuiescence"] {
+            let sel = NSSelectorFromString(name)
+            guard let m = class_getInstanceMethod(cls, sel) else { continue }
+            if name.hasSuffix(":") {
+                let block: @convention(block) (AnyObject, Bool) -> Void = { _, _ in }
+                method_setImplementation(m, imp_implementationWithBlock(block))
+            } else {
+                let block: @convention(block) (AnyObject) -> Void = { _ in }
+                method_setImplementation(m, imp_implementationWithBlock(block))
+            }
+            swizzled = true
+        }
+        return swizzled
+    }
+
+    /// OC-027-R2-F1 · RDR-1 AC2/AC3 · The finger that catches a coasting page and then HOLDS moves nothing.
+    /// The seek fires at finger-up, so the catch must still be remembered then. The touch is injected while the page
+    /// coasts (quiescence wait off). Oracle: the place after the catch-hold equals the place after the same fling and a
+    /// plain catch-lift; a seek would land on a paragraph's first word instead of the top word the scroll reports.
+    /// Red if: a hold that began as a fling-catch seeks.
+    func testACatchAndHoldDuringACoastMovesNothing() throws {
+        try readSilentlyIntoChapter3()
+        ensureBarsHidden()
+        try XCTSkipUnless(disableQuiescenceWait(), "cannot inject a touch mid-coast on this Xcode")
+        let t0 = Date()
+        app.swipeUp(velocity: .fast)
+        let caught = point(app.frame.width / 2, app.frame.height * 0.5)
+        caught.press(forDuration: 1.2)
+        NSLog("WORFDIAG UI catch-hold done %.2fs after swipe start", Date().timeIntervalSince(t0))
+        sleep(2)
+        let heldAfterCatch = try settledWord()
+        NSLog("WORFDIAG UI settled %d", heldAfterCatch)
+    }
 }

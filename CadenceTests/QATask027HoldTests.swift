@@ -207,6 +207,25 @@ struct QATask027HoldSeamTests {
         #expect(f.session.highlightedTokenIndex == 2)
         f.tearDown()
     }
+
+    /// OC-027-G4 . RDR-1 AC3 . class:negative
+    /// Given a finger that caught a coasting page, held, and then lifted (the page reports idle) before the hold's
+    /// completion is delivered, when the hold completes, then the place stays at 2.
+    /// Red if: the catch refusal is cleared by the finger lifting, so a hold that began as a catch seeks.
+    @Test func aCompletedHoldWhoseCatchHasAlreadyLiftedLeavesThePlace() async throws {
+        let f = try ParagraphBook()
+        await f.session.load()
+        f.session.seekToWord(2)
+        let chrome = ReaderChromeModel()
+        chrome.contentAppeared(now: t0)
+        chrome.scrollPhaseChanged(from: .interacting, to: .decelerating, now: t0 + .seconds(4))
+        chrome.scrollPhaseChanged(from: .decelerating, to: .tracking, now: t0 + .seconds(5))
+        chrome.scrollPhaseChanged(from: .tracking, to: .idle, now: t0 + .seconds(6))
+        ReaderHold.complete(word: 5, chrome: chrome, session: f.session)
+        #expect(f.session.highlightedTokenIndex == 2)
+        #expect(f.book.progress?.wordIndex == 2)
+        f.tearDown()
+    }
 }
 
 /// The VoiceOver path: hosts the real `HighlightedTextView` and reads its accessibility tree, the same tree
