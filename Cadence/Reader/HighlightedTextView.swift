@@ -8,13 +8,20 @@ import SwiftUI
 /// re-renders atomically whenever `highlightedTokenIndex` changes (no custom
 /// layout caching to fight), stays fast for large chapters because only the
 /// paragraph containing the highlight rebuilds its attributed string, and still
-/// supports tap-to-seek via a transparent word-hit overlay is unnecessary —
-/// tapping a paragraph maps the tap to the nearest word.
+/// supports hold-to-seek via a transparent word-hit overlay is unnecessary —
+/// holding a paragraph moves playback to the start of that paragraph.
 struct HighlightedTextView: View {
     let chapter: Chapter
     let highlightedTokenIndex: Int
     let settings: ReaderSettings
-    let onTapWord: (Int) -> Void
+    /// A plain tap on a paragraph: only toggles the bars (RDR-1 AC3). It is handled on the paragraph
+    /// itself, beside its touch-and-hold, because a child long press would otherwise swallow the
+    /// parent's tap.
+    let onTap: () -> Void
+    /// A touch-and-hold on a paragraph, with the paragraph's first word (RDR-1 AC3).
+    let onLongPressWord: (Int) -> Void
+    /// The VoiceOver action on a paragraph (RDR-1 AC5), the same move as the touch-and-hold.
+    let onReadFromWord: (Int) -> Void
     /// Called (debounced) with the word at the top of the page after the reader scrolls while
     /// narration is stopped, so the place survives closing the book.
     var onVisibleTopWord: ((Int) -> Void)?
@@ -48,7 +55,9 @@ struct HighlightedTextView: View {
                             paragraph: para,
                             highlightedTokenIndex: highlightedTokenIndex,
                             settings: settings,
-                            onTapWord: onTapWord
+                            onTap: onTap,
+                            onLongPressWord: onLongPressWord,
+                            onReadFromWord: onReadFromWord
                         )
                         .id(para.id)
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.contentSpace)) } action: { frame in
@@ -244,7 +253,14 @@ private struct ParagraphText: View {
     let paragraph: HighlightedTextView.Paragraph
     let highlightedTokenIndex: Int
     let settings: ReaderSettings
-    let onTapWord: (Int) -> Void
+    let onTap: () -> Void
+    let onLongPressWord: (Int) -> Void
+    let onReadFromWord: (Int) -> Void
+
+    /// How long the finger must stay down. Longer than the system's default press so a slow tap or
+    /// the start of a scroll never counts; the press is cancelled if the finger moves, so it never
+    /// fights the scroll view's drag.
+    static let holdDuration = 0.5
 
     var body: some View {
         if paragraph.text.trimmingCharacters(in: .whitespacesAndNewlines) == HTMLText.sceneBreak {
@@ -263,7 +279,9 @@ private struct ParagraphText: View {
                 settings: settings
             ))
             .contentShape(Rectangle())
-            .onTapGesture { onTapWord(paragraph.firstID) }
+            .onLongPressGesture(minimumDuration: Self.holdDuration) { onLongPressWord(paragraph.firstID) }
+            .onTapGesture { onTap() }
+            .accessibilityAction(named: Text("Read from here")) { onReadFromWord(paragraph.firstID) }
         }
     }
 }

@@ -38,13 +38,13 @@ final class QATask019ReverifyUITests: XCTestCase {
 
     private func waitForBars() {
         let end = Date().addingTimeInterval(5)
-        while Date() < end, !(nextButton.exists && nextButton.isHittable) { usleep(200_000) }
+        while Date() < end, !(nextButton.isShownAndHittable) { usleep(200_000) }
     }
 
-    /// Brings the bars up only if they are hidden. A blind tap is wrong: with the bars up, a tap on text HIDES them and
-    /// seeks playback (RDR-1 AC3), which is how the first pass's U4 and U8 raced the 3 s fade.
+    /// Brings the bars up only if they are hidden. A blind tap is wrong: with the bars up, a tap HIDES them (RDR-1 AC3),
+    /// which is how the first pass's U4 and U8 raced the 3 s fade.
     private func ensureBars() {
-        if !(nextButton.exists && nextButton.isHittable) { center.tap(); waitForBars() }
+        if !(nextButton.isShownAndHittable) { center.tap(); waitForBars() }
     }
 
     private func openTextSize() throws -> XCUIElement {
@@ -60,14 +60,14 @@ final class QATask019ReverifyUITests: XCTestCase {
 
     private func waitForBarsToFade() {
         let end = Date().addingTimeInterval(10)
-        while Date() < end, nextButton.isHittable { usleep(200_000) }
+        while Date() < end, nextButton.isShownAndHittable { usleep(200_000) }
     }
 
     private func goToChapter(_ target: Int) throws {
         for _ in 0..<14 {
             let current = try XCTUnwrap(chapterNumber, "no chapter label (bars hidden?)\n\(app.debugDescription)")
             if current == target { return }
-            if !(nextButton.exists && nextButton.isHittable) { center.tap(); waitForBars() }
+            if !(nextButton.isShownAndHittable) { center.tap(); waitForBars() }
             app.buttons[current < target ? "Next chapter" : "Previous chapter"].tap()
             let end = Date().addingTimeInterval(20)
             while Date() < end, chapterNumber == nil || chapterNumber == current { usleep(200_000) }
@@ -86,7 +86,7 @@ final class QATask019ReverifyUITests: XCTestCase {
     }
 
     /// Reads the saved word. Only taps (to bring the bars, which carry the badge) when they are hidden, so the tap
-    /// is the harmless reveal tap (RDR-1 AC3), never a tap on text with the bars showing.
+    /// is the harmless reveal tap (RDR-1 AC3), never a tap that hides them.
     private func readWord() throws -> Int {
         if badgeLabel == "(no badge)" { center.tap(); waitForBars() }
         return try XCTUnwrap(wordIndex, "badge: \(badgeLabel)\n\(app.debugDescription)")
@@ -239,10 +239,9 @@ final class QATask019ReverifyUITests: XCTestCase {
     }
 
     /// OC-019-V3 - TAP ON TEXT WITH THE BARS UP. Given a mid-chapter place read by sight (bars hidden), when the
-    /// reader taps once to show the bars and once more on text to hide them, then the first tap moves nothing
-    /// (RDR-2 AC5) and the second is the documented RDR-1 AC3 exception: the place may follow the tapped paragraph, but
-    /// it must stay in the same neighbourhood (a paragraph, not the chapter start).
-    /// Red if the first tap changes the place at all, or if the second sends the place to the chapter start.
+    /// reader taps once to show the bars and once more on text to hide them, then neither tap moves the place
+    /// (RDR-1 AC3, RDR-2 AC5; TASK-027 removed the old exception where the hide tap sought).
+    /// Red if either tap changes the saved word.
     func testRevealThenHideTapKeepsThePlaceNearby() throws {
         try readDeepInChapter3(flicks: 2)
         let before = try settledWord()
@@ -252,13 +251,12 @@ final class QATask019ReverifyUITests: XCTestCase {
         center.tap(); waitForBars()                  // reveal: must move nothing
         let revealed = try XCTUnwrap(wordIndex)
         XCTAssertEqual(revealed, before, "the reveal tap changed the saved word")
-        center.tap()                                 // on text, bars up: hides + seeks (RDR-1 AC3)
+        center.tap()                                 // on text, bars up: hides, moves nothing (RDR-1 AC3)
         sleep(2)
         let after = try settledWord()
         let hitAfter = highlight()
         print("V3 before=\(before) y=\(hitBefore.minY) afterHideTap=\(after) y=\(String(describing: hitAfter?.minY))")
-        XCTAssertGreaterThan(after, 100, "the hide tap sent the place to the chapter start")
-        XCTAssertEqual(after, before, accuracy: 120, "the hide tap moved the place more than a paragraph")
+        XCTAssertEqual(after, before, "the hide tap moved the place")
     }
 
     /// OC-019-V4 - RE-ENTER A CHAPTER WITH A SAVED DEEP PLACE ELSEWHERE. Given a deep place in chapter 3, when the

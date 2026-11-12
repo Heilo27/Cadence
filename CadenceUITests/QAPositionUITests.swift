@@ -38,7 +38,7 @@ final class QAPositionUITests: XCTestCase {
             if current == target { return }
             // A hidden bar still resolves in the tree (exists) but is not hittable: a tap on it lands on the
             // page and only reveals the bars. Reveal first, then press the real control.
-            if !(nextButton.exists && nextButton.isHittable) {
+            if !(nextButton.isShownAndHittable) {
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
                 waitForBars()
             }
@@ -61,12 +61,21 @@ final class QAPositionUITests: XCTestCase {
 
     private func waitForBarsToFade() {
         let end = Date().addingTimeInterval(10)
-        while Date() < end, nextButton.isHittable { usleep(200_000) }
+        while Date() < end, nextButton.isShownAndHittable { usleep(200_000) }
     }
 
     private func waitForBars() {
         let end = Date().addingTimeInterval(5)
-        while Date() < end, !(nextButton.exists && nextButton.isHittable) { usleep(200_000) }
+        while Date() < end, !(nextButton.isShownAndHittable) { usleep(200_000) }
+    }
+
+    /// Brings the bars up only if they are hidden. A blind tap toggles, so whether it shows or hides them
+    /// would depend on whether the 3 s fade had already run (the U4/U8 flake).
+    private func ensureBars() {
+        if !(nextButton.isShownAndHittable) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            waitForBars()
+        }
     }
 
     /// One line of body text is about 21.5 pt; RDR-2 AC1 allows one line.
@@ -208,7 +217,8 @@ final class QAPositionUITests: XCTestCase {
     func testATapThatMovesNothingKeepsThePlace() throws {
         try readTwoDragsIn()
         let before = try seenNow()
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()   // hide (bars are up after seenNow)
+        ensureBars()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()   // hide
         sleep(1)
         waitForBarsToFade()
         let afterTaps = try seenNow()
@@ -260,7 +270,7 @@ final class QAPositionUITests: XCTestCase {
         sleep(2)
         waitForBarsToFade()
         // Chapter 3 of the sample book is about 15,000 words (118 pages); a fast swipe moves about 130 words. Fling until
-        // the page's own scroll indicator reads 100%. No tap on the way: a tap on text with the bars up seeks playback.
+        // the page's own scroll indicator reads 100%. No tap on the way.
         let indicator = app.otherElements.matching(NSPredicate(format: "label BEGINSWITH %@", "Vertical scroll bar")).firstMatch
         // A plain fast swipe is ~2.5 s of UI-test time per 130 words, too slow for 15,000 words, so each fling is a hard
         // flick that coasts several pages.
@@ -284,9 +294,8 @@ final class QAPositionUITests: XCTestCase {
     func testAFontSizeChangeKeepsThePlace() throws {
         try readTwoDragsIn()
         let before = try seenNow()
-        // open the settings sheet (the bars come back on a tap)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        waitForBars()
+        // open the settings sheet (the bars come back on a tap, if they are not already up)
+        ensureBars()
         let settings = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@", "textformat", "text size")).firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 3), "no text-size button\n\(app.debugDescription)")
         settings.tap()
@@ -307,8 +316,7 @@ final class QAPositionUITests: XCTestCase {
         XCTAssertEqual(after.word, before.word, accuracy: 10, "a font size change moved the place to another word")
         XCTAssertEqual(after.y, before.y, accuracy: oneLine, "the place drifted down the page with the text size")
         // put the size back through the UI
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        waitForBars()
+        ensureBars()
         let again = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@", "textformat", "text size")).firstMatch
         if again.waitForExistence(timeout: 3) {
             again.tap()

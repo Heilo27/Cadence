@@ -21,24 +21,15 @@ final class ReaderChromeModel {
 
     // MARK: State
 
-    /// What a tap on the page did. The caller seeks only when `seeks` is true.
+    /// What a tap on the page did. A tap never moves playback or the place (RDR-1 AC3); that is
+    /// the touch-and-hold, `longPressMovesPlace`.
     enum TapOutcome: Equatable {
-        /// Part of a scroll, or nothing to do: the page does nothing at all (no bars, no seek).
+        /// Part of a scroll, or nothing to do: the page does nothing at all.
         case ignored
-        /// The bars were hidden; the tap brought them back and does NOT seek.
+        /// The bars were hidden; the tap brought them back.
         case revealed
-        /// The bars were showing; the tap hid them. `onText` taps also seek, as they always did.
-        case hid(seeks: Bool)
-        /// VoiceOver keeps the bars up, so a tap only seeks.
-        case seekOnly
-
-        var seeks: Bool {
-            switch self {
-            case .hid(let seeks): seeks
-            case .seekOnly: true
-            case .ignored, .revealed: false
-            }
-        }
+        /// The bars were showing; the tap hid them.
+        case hid
     }
 
     /// The bars' own state, before VoiceOver is considered. Bars are up on first opening a book.
@@ -140,8 +131,8 @@ final class ReaderChromeModel {
 
     // MARK: Tapping
 
-    /// A tap landed on the page. `onText` is true when it landed on a paragraph (which seeks).
-    func tap(onText: Bool, now: ContinuousClock.Instant) -> TapOutcome {
+    /// A tap landed on the page, on text or off it: the bars toggle, nothing else happens.
+    func tap(now: ContinuousClock.Instant) -> TapOutcome {
         if touchStoppedFling {
             touchStoppedFling = false
             return .ignored
@@ -149,18 +140,26 @@ final class ReaderChromeModel {
         if inMotion { return .ignored }
         if let lastMotion, now - lastMotion < Self.tapQuietAfterMotion { return .ignored }
 
-        if voiceOverRunning { return onText ? .seekOnly : .ignored }
+        // VoiceOver keeps the bars up, so there is nothing for a tap to toggle.
+        if voiceOverRunning { return .ignored }
 
         if visible {
             visible = false
             errorHeld = false
             idleDeadline = nil
             idleToken += 1
-            return .hid(seeks: onText)
+            return .hid
         }
         visible = true
         armIdle(now: now)
         return .revealed
+    }
+
+    /// A touch-and-hold on a paragraph completed. It moves playback and the place unless the touch
+    /// is part of a scroll: the finger that caught a fling, or one that is dragging the page.
+    /// Unlike a tap it needs no quiet window: it has already been held for its full duration.
+    func longPressMovesPlace() -> Bool {
+        !(touchStoppedFling || inMotion)
     }
 
     // MARK: Private

@@ -96,7 +96,9 @@ private struct ReaderContentView: View {
                     chapter: chapter,
                     highlightedTokenIndex: session.highlightedTokenIndex,
                     settings: settings,
-                    onTapWord: { handleTap(word: $0) },
+                    onTap: { handleTap() },
+                    onLongPressWord: { handleLongPress(word: $0) },
+                    onReadFromWord: { session.seekToWord($0) },
                     onVisibleTopWord: { session.noteSilentScroll(toWord: $0) },
                     onScrollPhaseChange: { old, new in
                         chrome.scrollPhaseChanged(from: old, to: new, now: .now)
@@ -106,9 +108,9 @@ private struct ReaderContentView: View {
                 // the last reported word) belongs to that chapter, so none of it can leak into the next.
                 // The id sits here, on the owner of the state, not on the scroll view inside it.
                 .id(chapter.id)
-                // Fires only for taps outside a paragraph (margins, gaps); a paragraph's own tap
-                // goes to `onTapWord`. Both end in `handleTap`, so one rule decides.
-                .onTapGesture { handleTap(word: nil) }
+                // Fires only for taps outside a paragraph (margins, gaps); a paragraph's own tap goes to
+                // `onTap`. Both end in `handleTap`, so one rule decides, and neither moves the place.
+                .onTapGesture { handleTap() }
 
                 VStack {
                     fading(topBar)
@@ -167,11 +169,15 @@ private struct ReaderContentView: View {
 
     private static let fade = Animation.easeInOut(duration: ReaderChromeModel.fadeDuration)
 
-    /// A tap on the page (`word` is the tapped paragraph's first word, nil off the text).
-    private func handleTap(word: Int?) {
-        var outcome = ReaderChromeModel.TapOutcome.ignored
-        withAnimation(Self.fade) { outcome = chrome.tap(onText: word != nil, now: .now) }
-        if outcome.seeks, let word { session.seekToWord(word) }
+    /// A plain tap on the page: shows or hides the bars and nothing else (RDR-1 AC3).
+    private func handleTap() {
+        withAnimation(Self.fade) { _ = chrome.tap(now: .now) }
+    }
+
+    /// A touch-and-hold on a paragraph (`word` is its first word): moves playback and the place there,
+    /// unless the touch is part of a scroll. The bars stay as they are.
+    private func handleLongPress(word: Int) {
+        if chrome.longPressMovesPlace() { session.seekToWord(word) }
     }
 
     /// A bar fades by opacity, stays in the layout, and takes no touches or accessibility focus while
