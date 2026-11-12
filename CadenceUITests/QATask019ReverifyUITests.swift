@@ -9,7 +9,6 @@ final class QATask019ReverifyUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        ShownGuard.test = self
         executionTimeAllowance = 600
         app = XCUIApplication()
         app.launch()
@@ -39,13 +38,13 @@ final class QATask019ReverifyUITests: XCTestCase {
 
     private func waitForBars() {
         let end = Date().addingTimeInterval(5)
-        while Date() < end, !(nextButton.isShownAndHittable) { usleep(200_000) }
+        while Date() < end, !(app.barsShown) { usleep(200_000) }
     }
 
     /// Brings the bars up only if they are hidden. A blind tap is wrong: with the bars up, a tap HIDES them (RDR-1 AC3),
     /// which is how the first pass's U4 and U8 raced the 3 s fade.
     private func ensureBars() {
-        if !(nextButton.isShownAndHittable) { center.tap(); waitForBars() }
+        if !(app.barsShown) { center.tap(); waitForBars() }
     }
 
     private func openTextSize() throws -> XCUIElement {
@@ -61,14 +60,14 @@ final class QATask019ReverifyUITests: XCTestCase {
 
     private func waitForBarsToFade() {
         let end = Date().addingTimeInterval(10)
-        while Date() < end, nextButton.isShownAndHittable { usleep(200_000) }
+        while Date() < end, app.barsShown { usleep(200_000) }
     }
 
     private func goToChapter(_ target: Int) throws {
         for _ in 0..<14 {
             let current = try XCTUnwrap(chapterNumber, "no chapter label (bars hidden?)\n\(app.debugDescription)")
             if current == target { return }
-            if !(nextButton.isShownAndHittable) { center.tap(); waitForBars() }
+            if !(app.barsShown) { center.tap(); waitForBars() }
             app.buttons[current < target ? "Next chapter" : "Previous chapter"].tap()
             let end = Date().addingTimeInterval(20)
             while Date() < end, chapterNumber == nil || chapterNumber == current { usleep(200_000) }

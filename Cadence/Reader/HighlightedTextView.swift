@@ -287,8 +287,9 @@ private struct ParagraphText: View {
             }
     }
 
-    /// Whether a finished hold moves the place: it began on the paragraph's text, not in the margin
-    /// beside it (the touch is delivered to the paragraph from anywhere across the page width), and the
+    /// Whether a finished hold moves the place: it began inside the paragraph's text column (the whole column
+    /// width, ragged-right gaps included), not in the margin outside it (the touch is delivered to the paragraph
+    /// from anywhere across the page width), and the
     /// finger did not drag after the hold completed.
     static func holdCounts(startedAt start: CGPoint, travelled: CGSize, in size: CGSize) -> Bool {
         CGRect(origin: .zero, size: size).contains(start) && hypot(travelled.width, travelled.height) <= holdSlop
@@ -310,6 +311,9 @@ private struct ParagraphText: View {
                 highlightedTokenIndex: highlightedTokenIndex,
                 settings: settings
             ))
+            // The paragraph owns the whole text column, not just its widest line: a hold in the ragged-right gap
+            // beside a short line still counts (RDR-1 AC3). The margins outside the column are outside this frame.
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
             .gesture(hold)

@@ -9,7 +9,6 @@ final class QAPositionUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        ShownGuard.test = self
         app = XCUIApplication()
         app.launch()
     }
@@ -39,7 +38,7 @@ final class QAPositionUITests: XCTestCase {
             if current == target { return }
             // A hidden bar still resolves in the tree (exists) but is not hittable: a tap on it lands on the
             // page and only reveals the bars. Reveal first, then press the real control.
-            if !(nextButton.isShownAndHittable) {
+            if !(app.barsShown) {
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
                 waitForBars()
             }
@@ -62,18 +61,18 @@ final class QAPositionUITests: XCTestCase {
 
     private func waitForBarsToFade() {
         let end = Date().addingTimeInterval(10)
-        while Date() < end, nextButton.isShownAndHittable { usleep(200_000) }
+        while Date() < end, app.barsShown { usleep(200_000) }
     }
 
     private func waitForBars() {
         let end = Date().addingTimeInterval(5)
-        while Date() < end, !(nextButton.isShownAndHittable) { usleep(200_000) }
+        while Date() < end, !(app.barsShown) { usleep(200_000) }
     }
 
     /// Brings the bars up only if they are hidden. A blind tap toggles, so whether it shows or hides them
     /// would depend on whether the 3 s fade had already run (the U4/U8 flake).
     private func ensureBars() {
-        if !(nextButton.isShownAndHittable) {
+        if !(app.barsShown) {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             waitForBars()
         }

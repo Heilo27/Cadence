@@ -6,14 +6,13 @@ import XCTest
 ///
 /// The place is read from the debug badge ("... · w123"). Reading it first brings the bars up with a plain
 /// tap when they are hidden, which moves nothing (the rule under test), so it never disturbs the place.
-/// Whether the bars are up is judged by `isShownAndHittable` (a mid-fade bar has no hit point). Written by the
-/// implementer from the ticket's ACs: Worf attacks these blind.
+/// Whether the bars are up is judged by the `reader.chromeState` seam (`app.barsShown`; no hittability query, which
+/// aborts a test body). Written by the implementer from the ticket's ACs: Worf attacks these blind.
 final class TapAndHoldUITests: XCTestCase {
     private var app: XCUIApplication!
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        ShownGuard.test = self
         executionTimeAllowance = 600
         app = XCUIApplication()
         app.launch()
@@ -22,7 +21,7 @@ final class TapAndHoldUITests: XCTestCase {
     // MARK: helpers
 
     private var nextButton: XCUIElement { app.buttons["Next chapter"] }
-    private var barsShown: Bool { nextButton.isShownAndHittable }
+    private var barsShown: Bool { app.barsShown }
 
     private func page(_ y: CGFloat) -> XCUICoordinate {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y))
@@ -30,7 +29,7 @@ final class TapAndHoldUITests: XCTestCase {
 
     private func waitBars(_ want: Bool, _ timeout: TimeInterval) -> Bool {
         let end = Date().addingTimeInterval(timeout)
-        while Date() < end { if barsShown == want { return true }; usleep(150_000) }
+        while Date() < end { if barsShown == want { usleep(350_000); return true }; usleep(150_000) }   // 0.25 s fade
         return barsShown == want
     }
 
@@ -54,9 +53,40 @@ final class TapAndHoldUITests: XCTestCase {
     }
 
     /// The saved/spoken word. Reveals the bars with a plain tap only when they are hidden.
+    /// A bar can fade (3 s idle) between `ensureBars` and the read, taking the badge with it, so it retries.
     private func readWord() throws -> Int {
-        ensureBars()
+        for _ in 0..<4 {
+            ensureBars()
+            if let w = wordIndex { return w }
+        }
         return try XCTUnwrap(wordIndex, "badge: \(badge)\n\(app.debugDescription)")
+    }
+
+    /// Waits for narration to have spoken `ahead` words past `start`. Fails, never skips, when it does not.
+    private func waitForNarration(from start: Int, ahead: Int) -> Int {
+        let spoken = NarrationWait.spokenWord(reaching: start + ahead, from: start) {
+            wordIndex ?? (try? readWord())
+        }
+        XCTAssertGreaterThanOrEqual(spoken, start + ahead,
+            "narration did not speak \(ahead) words in \(Int(NarrationWait.allowance)) s (reached \(spoken) from \(start))")
+        return spoken
+    }
+
+    /// Bars hidden -> plain tap on text shows them -> plain tap on text hides them, with both taps inside one 3 s idle
+    /// window so the idle fade cannot be mistaken for the tap's hide (and a tap cannot land on already-faded bars).
+    /// A window that was missed starts over from hidden; a tap that never hides fails all three tries.
+    private func tapTextToShowThenHide(at y: CGFloat) -> Bool {
+        for _ in 0..<3 {
+            ensureBarsHidden()
+            page(y).tap()
+            guard waitBars(true, 5) else { return false }
+            let shownAt = Date()
+            sleep(1)                                 // two taps this close together read as a double tap, not two taps
+            guard barsShown, Date().timeIntervalSince(shownAt) < 2.0 else { continue }
+            page(y).tap()
+            if waitBars(false, 3), Date().timeIntervalSince(shownAt) < 2.9 { return true }
+        }
+        return false
     }
 
     private var chapterNumber: Int? {
@@ -97,7 +127,22 @@ final class TapAndHoldUITests: XCTestCase {
     }
 
     /// Holds the finger on text long enough for the long press (0.5 s) with margin.
-    private func hold(at y: CGFloat) { page(y).press(forDuration: 1.2) }
+    private func hold(at y: CGFloat, for seconds: TimeInterval = 1.2) { page(y).press(forDuration: seconds) }
+
+    /// Touching a bar restarts the 3 s idle countdown (RDR-1 AC1), so a test that must see the bars still up after
+    /// a hold taps the chapter title (a bar, so it neither toggles the bars nor moves the place) right before it.
+    private func keepBarsUp() {
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Chapter ")).firstMatch.tap()
+    }
+
+    /// Where a hold lands on a paragraph other than the one holding the place (the paragraphs nearer the top are the
+    /// ones the silent scroll leaves the place in): low on the page, below the playback bar when the bars are hidden,
+    /// above it when they are showing. `heldPointIsClearOfBars` checks the second.
+    private let holdYBarsHidden: CGFloat = 0.9
+    private let holdYBarsShowing: CGFloat = 0.8
+    private func heldPointIsClearOfBars() -> Bool {
+        holdYBarsShowing * app.frame.height < nextButton.frame.minY - 8
+    }
 
     // MARK: tests
 
@@ -106,35 +151,22 @@ final class TapAndHoldUITests: XCTestCase {
     /// Red if a tap on text moves the saved word (the old jump to the tapped paragraph).
     func testAPlainTapOnTextNeverMovesThePlace() throws {
         try readSilentlyIntoChapter3()
-        let before = try readWord()                  // bars are up now
+        let before = try readWord()
         XCTAssertGreaterThan(before, 100, "fixture is not in the chapter")
-        page(0.7).tap()                              // on text, bars showing: hides
-        XCTAssertTrue(waitBars(false, 8), "a tap on shown bars did not hide them")
-        sleep(1)                                     // two taps this close together read as a double tap, not two taps
-        page(0.7).tap()                              // on text, bars hidden: shows
-        XCTAssertTrue(waitBars(true, 8), "a tap on hidden bars did not show them")
+        XCTAssertTrue(tapTextToShowThenHide(at: 0.7), "a plain tap on text did not hide the shown bars, or the next did not show them")
         XCTAssertEqual(try readWord(), before, "a plain tap moved the place")
 
         // The same taps while narrating must not move playback either (the old tap seeked to the paragraph tapped).
         ensureBars()
         app.buttons["Play"].firstMatch.tap()
         let start = try readWord()
-        var spoken = start
-        let end = Date().addingTimeInterval(45)
-        while Date() < end, spoken < start + 40 {
-            sleep(2)
-            if let w = wordIndex { spoken = w } else if let w = try? readWord() { spoken = w }
-        }
-        try XCTSkipIf(spoken < start + 40, "narration never advanced on this simulator (the silent half above ran)")
-        ensureBarsHidden()
-        page(0.2).tap()                              // bars hidden: shows
-        _ = waitBars(true, 6)
-        sleep(1)
-        page(0.2).tap()                              // bars showing: hides (the old code seeked back to the top paragraph here)
-        _ = waitBars(false, 6)
+        let spoken = waitForNarration(from: start, ahead: 40)
+        let readAt = Date()
+        XCTAssertTrue(tapTextToShowThenHide(at: 0.2), "a plain tap while narrating did not hide then show the bars")   // the old code seeked back to the top paragraph here
         let narrating = try readWord()
         XCTAssertGreaterThanOrEqual(narrating, spoken, "a plain tap while narrating moved playback back (\(spoken) -> \(narrating))")
-        XCTAssertLessThan(narrating, spoken + 80, "narration jumped far forward after a tap (\(spoken) -> \(narrating))")
+        XCTAssertLessThan(narrating, NarrationWait.furthest(from: spoken, over: Date().timeIntervalSince(readAt)),
+                          "narration jumped forward after a tap (\(spoken) -> \(narrating))")
     }
 
     /// OC-027-U2 · RDR-1 AC3 · A touch-and-hold on text with the bars hidden moves the place to that paragraph and
@@ -144,7 +176,7 @@ final class TapAndHoldUITests: XCTestCase {
         try readSilentlyIntoChapter3()
         let before = try readWord()
         ensureBarsHidden()
-        hold(at: 0.7)
+        hold(at: holdYBarsHidden)
         XCTAssertFalse(barsShown, "the hold also showed the bars")
         let after = try readWord()                   // plain tap reveals the bars; moves nothing
         XCTAssertGreaterThan(after, before + 5, "the hold did not move the place to the paragraph held")
@@ -158,9 +190,12 @@ final class TapAndHoldUITests: XCTestCase {
         ensureBarsHidden()
         page(0.5).tap()                              // show
         XCTAssertTrue(waitBars(true, 8))
-        hold(at: 0.7)
-        XCTAssertTrue(barsShown, "the hold hid the bars")
-        let after = try XCTUnwrap(wordIndex, "badge: \(badge)")
+        XCTAssertTrue(heldPointIsClearOfBars(), "the hold point would land on the playback bar, not on text")
+        keepBarsUp()                                 // the countdown restarts here: hold + sample finish well inside 3 s
+        hold(at: holdYBarsShowing, for: 0.8)
+        let stillShown = barsShown
+        let after = try XCTUnwrap(wordIndex, "bars faded before the read, or no badge: \(badge)")
+        XCTAssertTrue(stillShown, "the hold hid the bars")
         XCTAssertGreaterThan(after, before + 5, "the hold did not move the place to the paragraph held")
     }
 
@@ -169,11 +204,13 @@ final class TapAndHoldUITests: XCTestCase {
     func testAHoldSurvivesAKillAndReopen() throws {
         try readSilentlyIntoChapter3()
         let before = try readWord()
-        hold(at: 0.7)
-        let held = try readWord()
+        let moved = try XCTUnwrap(
+            try HoldProbe.holdUntilPlaceMoves(hideBars: { ensureBarsHidden() }, hold: { hold(at: $0) },
+                                              readPlace: { try readWord() }, moved: { $0 != before }),
+            "the hold did not move the place at any height, from \(before)")
+        let held = moved.place
         // The top word is mid-paragraph and a hold sets a paragraph start, so the place can move down as well as up
         // when the held paragraph already spans the top of the page. Nothing else moves a silent reader's place.
-        XCTAssertNotEqual(held, before, "the hold did not move the place")
         sleep(1)
         app.terminate()
         app.launch()
@@ -190,16 +227,16 @@ final class TapAndHoldUITests: XCTestCase {
         ensureBars()
         app.buttons["Play"].firstMatch.tap()
         // Let narration run well past the paragraph that will be held.
-        let end = Date().addingTimeInterval(45)
-        var spoken = start
-        while Date() < end, spoken < start + 60 {
-            sleep(2)
-            if let w = wordIndex { spoken = w } else if let w = try? readWord() { spoken = w }
-        }
-        try XCTSkipIf(spoken < start + 60, "narration never advanced on this simulator (advisory test)")
-        ensureBarsHidden()
-        hold(at: 0.2)                                // near the top of the page: text narration has already passed
-        let after = try readWord()
-        XCTAssertLessThan(after, spoken, "the hold did not move playback back (\(spoken) -> \(after))")
+        let spoken = waitForNarration(from: start, ahead: 60)
+        // While narrating the page follows the spoken word, so a fixed height can sit on a paragraph BELOW it, and a hold
+        // there moves playback forward (round 4: 3357 -> 3363 at y 0.2; the hold worked, the paragraph was the next one).
+        // So heights are tried top-down and a hold counts only when the place ends below every place read so far: narration
+        // only moves forward, so nothing but a seek back can lower it. A forward hold raises the baseline and is tried past.
+        var latestPlace = spoken
+        let held = try HoldProbe.holdUntilPlaceMoves(
+            over: HoldProbe.heights.reversed(), hideBars: { ensureBarsHidden() }, hold: { hold(at: $0) },
+            readPlace: { try readWord() },
+            moved: { place in defer { latestPlace = place }; return place < latestPlace })
+        XCTAssertNotNil(held, "the hold did not move playback back at any height (spoken \(spoken))")
     }
 }

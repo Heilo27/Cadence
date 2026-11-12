@@ -1,35 +1,20 @@
 import XCTest
 
-/// The test case currently running. A UI test class sets this in `setUpWithError` (`ShownGuard.test = self`) so
-/// `isShownAndHittable` can keep the test alive across a swallowed mid-fade failure (see below).
-enum ShownGuard {
-    nonisolated(unsafe) static weak var test: XCTestCase?
-}
-
-extension XCUIElement {
-    /// True when the element is on screen and takes touches. While a bar fades, the OS has no hit point and
-    /// `isHittable` records "Failed to determine hittability"; that is swallowed here and reads as "not shown yet".
+extension XCUIApplication {
+    /// The reader's bar state, read from the DEBUG-only seam `reader.chromeState` (`ReaderContainerView`).
     ///
-    /// The swallow only works while the test has `continueAfterFailure == true`. Every UI test sets it to false, and
-    /// with it false an `XCTExpectFailure`d issue still ABORTS the test body at that line and XCTest then reports the
-    /// test as PASSED with the rest never run (TASK-027 round 2, Worf: a test that cannot fail, B7; the first version
-    /// of this helper did exactly that). So it raises `continueAfterFailure` for the duration of the one query.
-    /// A test that forgot to register fails loudly here instead of passing silently.
-    var isShownAndHittable: Bool {
-        guard let test = ShownGuard.test else {
-            XCTFail("ShownGuard.test is not set: add `ShownGuard.test = self` to setUpWithError")
-            return false
-        }
-        guard exists else { return false }
-        let saved = test.continueAfterFailure
-        test.continueAfterFailure = true
-        defer { test.continueAfterFailure = saved }
-        var result = false
-        let options = XCTExpectedFailure.Options()
-        options.isStrict = false
-        XCTExpectFailure("a bar mid-fade has no hit point", options: options) {
-            result = isHittable
-        }
-        return result
+    /// Nothing else can say it. A hidden bar still resolves in the XCUITest tree with `exists == true` and an
+    /// unchanged frame, `isHittable` stays false after a tap reveals the bars, and predicates on hittability are
+    /// rejected. The seam element is always present, clear, takes no touches, and its value is "shown" or "hidden".
+    /// It follows the model at once, so it leads the 0.25 s fade: callers that need the fade finished wait after it.
+    ///
+    /// Reading it never records an issue (no hittability query), so a test that reaches its end ran every line.
+    var chromeState: String? {
+        let seam = otherElements["reader.chromeState"]
+        guard seam.exists else { return nil }
+        return seam.value as? String
     }
+
+    /// True when the bars are up. False while hidden, and also when the reader is not on screen.
+    var barsShown: Bool { chromeState == "shown" }
 }

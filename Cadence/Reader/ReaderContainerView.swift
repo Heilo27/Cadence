@@ -155,6 +155,20 @@ private struct ReaderContentView: View {
                     Spacer()
                     fading(PlaybackBar(session: session, onDialogPresentedChange: { barDialogPresented = $0 }))
                 }
+                #if DEBUG
+                // UI-test seam (DEBUG only, never in Release): a hidden bar still resolves in the XCUITest
+                // tree with the same frame, and `isHittable` goes stale after a tap reveals the bars, so
+                // neither can say whether the bars are up. This element always exists, is clear, takes no
+                // touches and reports the chrome state. Do not use it for anything else.
+                Color.clear
+                    .frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityIdentifier("reader.chromeState")
+                    .accessibilityValue(chrome.isShown ? "shown" : "hidden")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .allowsHitTesting(false)
+                #endif
             }
             .onAppear { chrome.contentAppeared(now: .now) }
             // One sleep until the deadline; re-armed (new token) by anything that keeps the bars up.

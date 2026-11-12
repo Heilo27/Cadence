@@ -9,7 +9,6 @@ final class QATask027AttackUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        ShownGuard.test = self
         executionTimeAllowance = 600
         app = XCUIApplication()
         app.launch()
@@ -18,13 +17,13 @@ final class QATask027AttackUITests: XCTestCase {
     // MARK: helpers (same shape as TapAndHoldUITests, which keeps its own private)
 
     private var nextButton: XCUIElement { app.buttons["Next chapter"] }
-    private var barsShown: Bool { nextButton.isShownAndHittable }
+    private var barsShown: Bool { app.barsShown }
     private func page(_ x: CGFloat = 0.5, _ y: CGFloat) -> XCUICoordinate {
         app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
     }
     private func waitBars(_ want: Bool, _ timeout: TimeInterval) -> Bool {
         let end = Date().addingTimeInterval(timeout)
-        while Date() < end { if barsShown == want { return true }; usleep(150_000) }
+        while Date() < end { if barsShown == want { usleep(350_000); return true }; usleep(150_000) }   // 0.25 s fade
         return barsShown == want
     }
     private func ensureBars() { if !barsShown { page(0.5, 0.5).tap(); _ = waitBars(true, 5) } }
@@ -37,9 +36,28 @@ final class QATask027AttackUITests: XCTestCase {
         guard let tail = badge.components(separatedBy: " w").last else { return nil }
         return Int(tail.replacingOccurrences(of: ",", with: ""))
     }
+    /// A bar can fade (3 s idle) between `ensureBars` and the read, taking the badge with it, so it retries.
     private func readWord() throws -> Int {
-        ensureBars()
+        for _ in 0..<4 {
+            ensureBars()
+            if let w = wordIndex { return w }
+        }
         return try XCTUnwrap(wordIndex, "badge: \(badge)")
+    }
+    /// Bars hidden -> plain tap on text shows them -> plain tap on text hides them, both inside one 3 s idle window so
+    /// the idle fade cannot be mistaken for the tap's hide. A missed window starts over; a tap that never hides fails.
+    private func tapTextToShowThenHide(at y: CGFloat) -> Bool {
+        for _ in 0..<3 {
+            ensureBarsHidden()
+            page(0.5, y).tap()
+            guard waitBars(true, 5) else { return false }
+            let shownAt = Date()
+            sleep(1)                                  // two taps this close together read as a double tap
+            guard barsShown, Date().timeIntervalSince(shownAt) < 2.0 else { continue }
+            page(0.5, y).tap()
+            if waitBars(false, 3), Date().timeIntervalSince(shownAt) < 2.9 { return true }
+        }
+        return false
     }
     private var chapterNumber: Int? {
         let label = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Chapter ")).firstMatch
@@ -83,18 +101,15 @@ final class QATask027AttackUITests: XCTestCase {
         }
         return last
     }
-    /// Starts narration and waits until it has spoken `ahead` words past where it began. Skips when the sim has no audio.
+    /// Starts narration and waits until it has spoken `ahead` words past where it began (up to
+    /// `NarrationWait.allowance`: the first utterance starts 15-20 s after Play). Fails, never skips, if it does not.
     private func narrateAhead(_ ahead: Int) throws -> Int {
         let start = try readWord()
         ensureBars()
         app.buttons["Play"].firstMatch.tap()
-        let end = Date().addingTimeInterval(60)
-        var spoken = start
-        while Date() < end, spoken < start + ahead {
-            sleep(2)
-            if let w = wordIndex { spoken = w } else if let w = try? readWord() { spoken = w }
-        }
-        try XCTSkipIf(spoken < start + ahead, "narration never advanced on this simulator")
+        let spoken = NarrationWait.spokenWord(reaching: start + ahead, from: start) { wordIndex ?? (try? readWord()) }
+        XCTAssertGreaterThanOrEqual(spoken, start + ahead,
+            "narration did not speak \(ahead) words in \(Int(NarrationWait.allowance)) s (reached \(spoken) from \(start))")
         return spoken
     }
 
@@ -105,15 +120,13 @@ final class QATask027AttackUITests: XCTestCase {
     func testPlainTapsOnTextWhileNarratingNeverMovePlayback() throws {
         try readSilentlyIntoChapter3()
         let spoken = try narrateAhead(60)
-        ensureBarsHidden()
-        page(0.5, 0.2).tap()                          // bars hidden: shows
-        _ = waitBars(true, 6)
-        sleep(1)
-        page(0.5, 0.2).tap()                          // bars shown: hides (the old code seeked here)
-        _ = waitBars(false, 6)
+        let readAt = Date()
+        // hidden -> shown -> hidden; the second tap is the one the old code seeked on
+        XCTAssertTrue(tapTextToShowThenHide(at: 0.2), "plain taps on text did not show then hide the bars")
         let after = try readWord()
         XCTAssertGreaterThanOrEqual(after, spoken, "a plain tap moved playback back (\(spoken) -> \(after))")
-        XCTAssertLessThan(after, spoken + 80, "narration jumped far forward (\(spoken) -> \(after))")
+        XCTAssertLessThan(after, NarrationWait.furthest(from: spoken, over: Date().timeIntervalSince(readAt)),
+                          "narration jumped forward (\(spoken) -> \(after))")
     }
 
     /// OC-027-A2 · RDR-1 AC3 · A double tap on text never moves the place.
@@ -129,17 +142,7 @@ final class QATask027AttackUITests: XCTestCase {
     /// OC-027-A3 · RDR-1 AC3 · A hold on an empty margin moves nothing.
     /// Red if: the hold gesture is attached beyond the paragraph's own frame.
     func testAHoldOnTheMarginMovesNothing() throws {
-        try readSilentlyIntoChapter3()
-        let before = try settledWord()
-        // control first: no hold at all, the place must not drift by itself
-        ensureBarsHidden(); sleep(3)
-        let control = try settledWord()
-        XCTAssertEqual(control, before, "place drifted with no hold at all (test artifact, not the feature)")
-        ensureBarsHidden()
-        page(0.01, 0.6).press(forDuration: 1.2)
-        sleep(1)
-        let after = try readWord()
-        XCTAssertEqual(after, before, "a hold on the margin moved the place (\(before) -> \(after))")
+        try marginSweep([4])                          // with its control: a centre hold at the same height does move the place
     }
 
     /// OC-027-A4 · RDR-1 AC3 · A hold on the bars (bars showing) moves nothing.
@@ -154,6 +157,12 @@ final class QATask027AttackUITests: XCTestCase {
         p.press(forDuration: 1.2)
         page(0.5, 0.03).press(forDuration: 1.2)
         XCTAssertEqual(try readWord(), before, "a hold on a bar moved the place")
+        // control: a hold on text with the bars gone does move it. The height is chosen by `HoldProbe`: a fixed one can land
+        // on the paragraph that already starts at the place, where a working hold is a no-op.
+        let control = try HoldProbe.holdUntilPlaceMoves(
+            hideBars: { ensureBarsHidden() }, hold: { page(0.5, $0).press(forDuration: 1.2) },
+            readPlace: { sleep(1); return try readWord() }, moved: { $0 != before })
+        XCTAssertNotNil(control, "control: a hold on text at no height moved the place, so the bar result above proves nothing")
     }
 
     /// OC-027-A5 · RDR-1 AC3 · A press that starts, then drags (scrolling) before the hold completes, moves nothing
@@ -202,18 +211,33 @@ final class QATask027AttackUITests: XCTestCase {
     /// column, same height, moves the place (so the test can fail). All margin holds first, ONE read at the end: they
     /// all land on the same paragraph, so any one that seeked would leave that paragraph's first word as the place.
     /// Red if: the hold gesture accepts a start location outside the paragraph again (the round-1 defect D1).
+    /// Where margin and control holds land: chosen at run time. A fixed height can land on the paragraph that already
+    /// starts at the place, where the control cannot move anything (Worf, round 4). So: a centre hold at the first height
+    /// that moves the place puts it on paragraph B's first word. Then, at each height in turn, every margin hold must leave
+    /// B, and a centre hold at that same height must leave B too, which proves a paragraph other than B is under that
+    /// height and the margin holds were aimed at text that a centre hold does seek to. A height where the control is a
+    /// no-op sits on B itself, proves nothing, and the next height is tried; none conclusive fails the test.
     private func marginSweep(_ xs: [CGFloat]) throws {
         try readSilentlyIntoChapter3()
-        let before = try settledWord()
-        let h = app.frame.height
-        ensureBarsHidden()
-        for x in xs { point(x, h * 0.5).press(forDuration: 0.9) }
-        sleep(1)
-        XCTAssertEqual(try readWord(), before, "a hold in the margin (x in \(xs)) moved the place")
-        ensureBarsHidden()
-        point(app.frame.width / 2, h * 0.5).press(forDuration: 1.2)
-        sleep(1)
-        XCTAssertNotEqual(try readWord(), before, "control: a hold in the column did not move the place, so the margin result above proves nothing")
+        let start = try settledWord()
+        let h = app.frame.height, w = app.frame.width
+        let hide = { self.ensureBarsHidden() }
+        let moved = try XCTUnwrap(
+            try HoldProbe.holdUntilPlaceMoves(hideBars: hide, hold: { self.point(w / 2, h * $0).press(forDuration: 1.2) },
+                                              readPlace: { sleep(1); return try self.readWord() }, moved: { $0 != start }),
+            "a hold in the column at no height moved the place from \(start): holds do nothing")
+        let b = moved.place
+        for y in HoldProbe.heights {
+            ensureBarsHidden()
+            for x in xs { point(x, h * y).press(forDuration: 0.9) }
+            sleep(1)
+            XCTAssertEqual(try readWord(), b, "a hold in the margin (x in \(xs), y \(y)) moved the place")
+            ensureBarsHidden()
+            point(w / 2, h * y).press(forDuration: 1.2)
+            sleep(1)
+            if try readWord() != b { return }          // control moved it: the margin result above was about real text
+        }
+        XCTFail("control: a hold in the column moved the place at no height, so the margin result proves nothing")
     }
     func testAHoldAtEveryXInTheLeftMarginMovesNothingButOneInTheColumnDoes() throws {
         try marginSweep([1, 2, 4, 8, 12, 16, 20, 22, 23])
@@ -234,10 +258,10 @@ final class QATask027AttackUITests: XCTestCase {
             page(0.5, 0.75).press(forDuration: 0.05, thenDragTo: page(0.5, 0.45), withVelocity: .slow, thenHoldForDuration: 0.4)
             sleep(2)
             let before = try settledWord()
-            ensureBarsHidden()
-            point(x, h * 0.5).press(forDuration: 1.2)
-            sleep(1)
-            XCTAssertNotEqual(try readWord(), before, "a hold at x=\(x) inside the column did not move the place from \(before)")
+            let held = try HoldProbe.holdUntilPlaceMoves(
+                hideBars: { ensureBarsHidden() }, hold: { point(x, h * $0).press(forDuration: 1.2) },
+                readPlace: { sleep(1); return try readWord() }, moved: { $0 != before })
+            XCTAssertNotNil(held, "a hold at x=\(x) inside the column moved the place from \(before) at no height")
         }
     }
 
@@ -254,11 +278,10 @@ final class QATask027AttackUITests: XCTestCase {
         sleep(2)
         let afterDrag = try settledWord()
         XCTAssertLessThanOrEqual(afterDrag, before, "the place moved forward after a hold that turned into a drag (\(before) -> \(afterDrag))")
-        ensureBarsHidden()
-        page(0.5, 0.3).press(forDuration: 1.2)
-        sleep(1)
-        let held = try readWord()
-        XCTAssertNotEqual(held, afterDrag, "control: the plain hold did not move the place, so the drag result proves nothing")
+        let control = try HoldProbe.holdUntilPlaceMoves(
+            hideBars: { ensureBarsHidden() }, hold: { page(0.5, $0).press(forDuration: 1.2) },
+            readPlace: { sleep(1); return try readWord() }, moved: { $0 != afterDrag })
+        XCTAssertNotNil(control, "control: a plain hold at no height moved the place, so the drag result proves nothing")
     }
 
     /// OC-027-R2-D2b · RDR-1 AC3 · A plain drag (no hold) still scrolls the page: the place follows the page.
@@ -272,43 +295,9 @@ final class QATask027AttackUITests: XCTestCase {
         XCTAssertGreaterThan(try settledWord(), before, "a plain drag up did not scroll forward")
     }
 
-    /// XCUITest normally waits for the app to go idle before it injects a touch, and a coasting page is not idle, so a
-    /// touch can never land mid-coast. This turns that wait off for the process (test-only, private selector) so a real
-    /// finger can catch a real fling. Returns false if the selector is gone, which skips the test rather than pass it.
-    private func disableQuiescenceWait() -> Bool {
-        guard let cls = NSClassFromString("XCUIApplicationProcess") else { return false }
-        var swizzled = false
-        for name in ["waitForQuiescenceIncludingAnimationsIdle:", "waitForQuiescence"] {
-            let sel = NSSelectorFromString(name)
-            guard let m = class_getInstanceMethod(cls, sel) else { continue }
-            if name.hasSuffix(":") {
-                let block: @convention(block) (AnyObject, Bool) -> Void = { _, _ in }
-                method_setImplementation(m, imp_implementationWithBlock(block))
-            } else {
-                let block: @convention(block) (AnyObject) -> Void = { _ in }
-                method_setImplementation(m, imp_implementationWithBlock(block))
-            }
-            swizzled = true
-        }
-        return swizzled
-    }
-
-    /// OC-027-R2-F1 · RDR-1 AC2/AC3 · The finger that catches a coasting page and then HOLDS moves nothing.
-    /// The seek fires at finger-up, so the catch must still be remembered then. The touch is injected while the page
-    /// coasts (quiescence wait off). Oracle: the place after the catch-hold equals the place after the same fling and a
-    /// plain catch-lift; a seek would land on a paragraph's first word instead of the top word the scroll reports.
-    /// Red if: a hold that began as a fling-catch seeks.
-    func testACatchAndHoldDuringACoastMovesNothing() throws {
-        try readSilentlyIntoChapter3()
-        ensureBarsHidden()
-        try XCTSkipUnless(disableQuiescenceWait(), "cannot inject a touch mid-coast on this Xcode")
-        let t0 = Date()
-        app.swipeUp(velocity: .fast)
-        let caught = point(app.frame.width / 2, app.frame.height * 0.5)
-        caught.press(forDuration: 1.2)
-        NSLog("WORFDIAG UI catch-hold done %.2fs after swipe start", Date().timeIntervalSince(t0))
-        sleep(2)
-        let heldAfterCatch = try settledWord()
-        NSLog("WORFDIAG UI settled %d", heldAfterCatch)
-    }
+    // Removed in round 4: testACatchAndHoldDuringACoastMovesNothing (R2-F1). It had no assertion and cannot have an honest
+    // one here: it needed a private-selector swizzle to land a touch mid-coast, a run cannot observe whether the touch
+    // really caught a coasting page, and "seeked to the held paragraph" is not distinguishable on screen from "scrolled
+    // to the place". The latch it aimed at (a hold that began by catching a fling never moves the place, even after the
+    // page settles) is proven at the seam by QATask027HoldTests G5-G8.
 }
