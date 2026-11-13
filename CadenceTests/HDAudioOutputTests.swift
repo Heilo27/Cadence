@@ -998,3 +998,608 @@ extension HDAudioOutputTests {
         #expect(r.backend.scheduledSamples == Rig.ramp(200, 800))
     }
 }
+
+// MARK: - TASK-039: an interruption the system never ended
+
+/// Device trace 2026-11-12: an interruption began, iOS never sent `.ended`, the listener pressed play.
+/// The output's own `interrupted` flag was still set, so the rebuild was deferred forever and the
+/// watchdog failed the session ("playback stalled"). An explicit resume takes the audio back.
+extension HDAudioOutputTests {
+
+    /// The session pauses on `.began`; the system then takes the engine away. No `.ended` follows.
+    private func unendedInterruption(_ r: Rig) {
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(300)
+        r.postInterruption(began: true)
+        r.output.pause()
+        r.backend.engineDown()
+    }
+
+    // AC1. given: began, pause, engine lost, no ended. when: resume. then: the engine restarts and
+    // the unplayed tail plays from the paused frame; nothing is reported.
+    @Test func resumeAfterAnInterruptionThatNeverEndedRebuildsAndPlaysFromThePausedFrame() async throws {
+        let r = try Rig()
+        unendedInterruption(r)
+        try? await Task.sleep(for: .milliseconds(50))   // the notification hops to the main actor
+        let starts = r.backend.startCount
+
+        r.output.resume()
+
+        #expect(r.backend.startCount == starts + 1, "resume must restart the engine")
+        #expect(r.backend.isEngineRunning)
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700), "continues at the paused word, nothing repeated or lost")
+        #expect(r.backend.playWithEngineDown == 0)
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(r.errors.isEmpty, "no stall failure, no fallback")
+    }
+
+    // AC1 (ordering). given: the interruption-began notification lands AFTER the pause, as the
+    // system may deliver it. then: the same.
+    @Test func resumeAfterAnUnendedInterruptionWorksWhenTheNotificationLandsAfterThePause() async throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(300)
+        r.output.pause()
+        r.postInterruption(began: true)
+        try? await Task.sleep(for: .milliseconds(50))
+        r.backend.engineDown()
+        let starts = r.backend.startCount
+
+        r.output.resume()
+
+        #expect(r.backend.startCount == starts + 1)
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+        #expect(r.errors.isEmpty)
+    }
+
+    // AC1. A real `.ended` after the user already resumed must not disturb the running engine.
+    @Test func aLateEndedAfterTheResumeLeavesThePlayingEngineAlone() async throws {
+        let r = try Rig()
+        unendedInterruption(r)
+        try? await Task.sleep(for: .milliseconds(50))
+        r.output.resume()
+        let starts = r.backend.startCount
+
+        r.postInterruption(began: false)
+        try? await Task.sleep(for: .milliseconds(150))
+
+        #expect(r.backend.startCount == starts, "nothing left to rebuild")
+        #expect(r.errors.isEmpty)
+    }
+
+    // AC2. given: the same, but the system still refuses the session on that resume. then: nothing is
+    // reported while the retry window is open; the retry recovers by itself once the system lets go.
+    @Test func aRefusalOnTheResumeAfterAnUnendedInterruptionRetriesInsteadOfWaitingSilently() async throws {
+        let r = try Rig(retryDelay: .milliseconds(5))
+        unendedInterruption(r)
+        try? await Task.sleep(for: .milliseconds(50))
+        r.backend.activateError = interruptionError
+        let activations = r.backend.activateCount
+
+        r.output.resume()
+        #expect(await waitUntil { r.backend.activateCount >= activations + 3 }, "must keep asking, not park until a watchdog")
+        #expect(r.errors.isEmpty, "the window is still open")
+        #expect(r.backend.isEngineRunning == false)
+
+        r.backend.activateError = nil
+        let starts = r.backend.startCount
+        #expect(await waitUntil { r.backend.startCount == starts + 1 })
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+        #expect(r.errors.isEmpty)
+    }
+
+    // AC2. given: a refusal that never clears. then: one report once the window closes, and no more asks.
+    @Test func aRefusalThatNeverClearsAfterAnUnendedInterruptionReportsOnceWhenTheWindowCloses() async throws {
+        let r = try Rig(retryDelay: .milliseconds(5))
+        unendedInterruption(r)
+        try? await Task.sleep(for: .milliseconds(50))
+        r.backend.activateError = interruptionError
+
+        r.output.resume()
+        #expect(r.errors.isEmpty)
+        r.time.advance(.seconds(5))
+        #expect(await waitUntil { !r.errors.isEmpty })
+        let after = r.backend.activateCount
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(r.backend.activateCount == after, "no ask after the report")
+        #expect(r.errors.count == 1)
+        #expect(r.errors.first?.hasPrefix("Audio engine would not restart") == true)
+    }
+
+    // AC3. given: began (never ended), paused, then a configuration change. then: still nothing
+    // restarts behind the listener; the deferred rebuild runs on resume.
+    @Test func aConfigurationChangeWhilePausedAfterAnUnendedInterruptionStaysDeferredToResume() async throws {
+        let r = try Rig()
+        unendedInterruption(r)
+        try? await Task.sleep(for: .milliseconds(50))
+        let starts = r.backend.startCount, activations = r.backend.activateCount
+
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(r.backend.startCount == starts && r.backend.activateCount == activations, "paused: nothing may restart")
+        #expect(r.backend.isEngineRunning == false)
+        #expect(r.errors.isEmpty)
+
+        r.output.resume()
+        #expect(r.backend.startCount == starts + 1)
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+        #expect(r.errors.isEmpty)
+    }
+
+    // The deferral is unchanged for a live interruption the listener has not resumed from.
+    @Test func aConfigurationChangeDuringAnInterruptionStillWaitsWhenNobodyResumes() async throws {
+        let r = try Rig()
+        unendedInterruption(r)
+        try? await Task.sleep(for: .milliseconds(50))
+        let starts = r.backend.startCount
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(r.backend.startCount == starts)
+    }
+}
+
+// MARK: - TASK-039 QA (Worf): ordering, refusals, double resume, stop/prepare, trace
+
+/// The narration trace is a file; read what was written after a unique marker.
+private func traceAfter(_ marker: String) -> String {
+    guard let dir = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                 appropriateFor: nil, create: true),
+          let data = try? Data(contentsOf: dir.appendingPathComponent("narration-trace.log")) else { return "" }
+    let text = String(decoding: data, as: UTF8.self)
+    guard let r = text.range(of: marker, options: .backwards) else { return "" }
+    return String(text[r.upperBound...])
+}
+
+private let unendedTraceLine = "hd.output resume clears unended interruption"
+
+extension HDAudioOutputTests {
+
+    private func qaUnended(_ r: Rig) async {
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(300)
+        r.postInterruption(began: true)
+        r.output.pause()
+        r.backend.engineDown()
+        try? await Task.sleep(for: .milliseconds(50))
+    }
+
+    // OC-039-ENQ. given: began, pause, engine lost, nothing ever enqueued. when: resume. then: the engine
+    // is back, nothing is played, and the next enqueue plays on a live engine (never on a dead one).
+    // Red if resume leaves the engine down (the enqueue would call play with the engine down).
+    @Test func qaResumeAfterAnUnendedInterruptionWithNothingEnqueuedRestartsTheEngine() async throws {
+        let r = try Rig()
+        r.postInterruption(began: true)
+        r.output.pause()
+        r.backend.engineDown()
+        try? await Task.sleep(for: .milliseconds(50))
+        let starts = r.backend.startCount, plays = r.backend.playCount
+
+        r.output.resume()
+        #expect(r.backend.startCount == starts + 1)
+        #expect(r.backend.isEngineRunning)
+        #expect(r.backend.playCount == plays, "nothing was queued, so nothing is played")
+        #expect(r.backend.scheduledFrames == 0)
+        #expect(r.errors.isEmpty)
+
+        r.output.enqueue(Rig.ramp(0, 400))
+        #expect(r.backend.playCount == plays + 1)
+        #expect(r.backend.playWithEngineDown == 0)
+        #expect(r.backend.scheduledSamples == Rig.ramp(0, 400))
+    }
+
+    // OC-039-DBL. given: unended interruption. when: resume twice in a row. then: one rebuild, the
+    // tail scheduled once (not duplicated), no report.
+    @Test func qaDoubleResumeAfterAnUnendedInterruptionRebuildsOnceAndNeverDuplicatesAudio() async throws {
+        let r = try Rig()
+        await qaUnended(r)
+        let starts = r.backend.startCount
+
+        r.output.resume()
+        r.output.resume()
+
+        #expect(r.backend.startCount == starts + 1)
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+        #expect(r.errors.isEmpty)
+    }
+
+    // OC-039-DBLR. given: the first resume is refused. when: the listener presses play again 3 s into
+    // the window. then: the window is still measured from the FIRST refusal: one report at 5 s, not at 8 s.
+    // Red if a second resume re-arms the window (firstRefusal reset every resume).
+    @Test func qaASecondResumeDuringTheRetryWindowDoesNotRestartTheWindow() async throws {
+        let r = try Rig(retryDelay: .milliseconds(5))
+        await qaUnended(r)
+        r.backend.activateError = interruptionError
+
+        r.output.resume()
+        r.time.advance(.seconds(3))
+        r.output.resume()
+        #expect(r.errors.isEmpty, "3 s in: still inside the window")
+        r.time.advance(.seconds(2))
+        #expect(await waitUntil { !r.errors.isEmpty }, "5 s after the FIRST refusal the failure must be reported")
+        let after = r.backend.activateCount
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(r.errors.count == 1)
+        #expect(r.backend.activateCount == after, "no more asks after the report")
+    }
+
+    // OC-039-ENDLATE. given: resume refused and retrying. when: a real `.ended` then arrives. then: exactly
+    // one rebuild, tail intact, no report.
+    @Test func qaARealEndedArrivingDuringTheRetryWindowRecoversWithoutADoubleRebuild() async throws {
+        let r = try Rig(retryDelay: .milliseconds(5))
+        await qaUnended(r)
+        r.backend.activateError = interruptionError
+        let starts = r.backend.startCount, activations = r.backend.activateCount
+        r.output.resume()
+        #expect(await waitUntil { r.backend.activateCount >= activations + 2 })
+
+        r.backend.activateError = nil
+        r.postInterruption(began: false)
+        #expect(await waitUntil { r.backend.startCount == starts + 1 })
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(r.backend.startCount == starts + 1)
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+        #expect(r.errors.isEmpty)
+    }
+
+    // OC-039-CODES. given: the system refuses the resume with each of its three busy codes. then: retried
+    // silently (window open), and recovers when the system lets go.
+    @Test(arguments: [AVAudioSession.ErrorCode.isBusy, .insufficientPriority, .cannotInterruptOthers])
+    func qaEachBusyCodeOnAnUnendedResumeRetriesInsteadOfReporting(code: AVAudioSession.ErrorCode) async throws {
+        let r = try Rig(retryDelay: .milliseconds(5))
+        await qaUnended(r)
+        r.backend.activateError = NSError(domain: NSOSStatusErrorDomain, code: code.rawValue)
+        let starts = r.backend.startCount, activations = r.backend.activateCount
+
+        r.output.resume()
+        #expect(await waitUntil { r.backend.activateCount >= activations + 3 })
+        #expect(r.errors.isEmpty)
+
+        r.backend.activateError = nil
+        #expect(await waitUntil { r.backend.startCount == starts + 1 })
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+        #expect(r.errors.isEmpty)
+    }
+
+    // OC-039-DOMAIN. given: the same busy number in a foreign error domain. then: not an interruption:
+    // reported at once, not retried (retrying forever would be a silent hang).
+    @Test(arguments: [NSCocoaErrorDomain, NSPOSIXErrorDomain, "com.example.other"])
+    func qaABusyNumberFromAnotherDomainOnAnUnendedResumeIsReportedAtOnce(domain: String) async throws {
+        let r = try Rig(retryDelay: .milliseconds(5))
+        await qaUnended(r)
+        r.backend.activateError = NSError(domain: domain, code: AVAudioSession.ErrorCode.isBusy.rawValue)
+        let activations = r.backend.activateCount
+
+        r.output.resume()
+        #expect(r.errors.count == 1)
+        #expect(r.errors.first?.hasPrefix("Audio engine would not restart") == true)
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(r.backend.activateCount == activations + 1, "no retry for a non-interruption error")
+        #expect(r.errors.count == 1)
+    }
+
+    // OC-039-GENUINE. given: an ordinary start failure with no interruption to blame. then: reported at once.
+    @Test func qaAGenuineStartFailureOnAnUnendedResumeIsReportedAtOnce() async throws {
+        let r = try Rig(retryDelay: .milliseconds(5))
+        await qaUnended(r)
+        r.backend.startError = genuineError
+        r.output.resume()
+        #expect(r.errors.count == 1)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(r.errors.count == 1)
+    }
+
+    // OC-039-START. The refusal can come from startEngine rather than activateSession.
+    @Test func qaAStartRefusalOnAnUnendedResumeRetriesThenRecovers() async throws {
+        let r = try Rig(retryDelay: .milliseconds(5))
+        await qaUnended(r)
+        r.backend.startError = interruptionError
+        let starts = r.backend.startCount
+
+        r.output.resume()
+        #expect(await waitUntil { r.backend.startCount >= starts + 3 })
+        #expect(r.errors.isEmpty)
+        #expect(r.backend.isEngineRunning == false)
+
+        r.backend.startError = nil
+        #expect(await waitUntil { r.backend.isEngineRunning })
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+        #expect(r.errors.isEmpty)
+    }
+
+    // OC-039-STOP. given: an interruption began and never ended, then the output is stopped and prepared
+    // again (a new read). then: a later configuration change rebuilds at once; the old interruption does
+    // not defer it forever.
+    @Test func qaStopThenPrepareAfterAnUnendedInterruptionStartsClean() async throws {
+        let r = try Rig()
+        await qaUnended(r)
+        r.output.stop()
+        try r.output.prepare(sampleRate: 24_000)
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(200)
+        #expect(r.output.playedFrames == 200)   // sampled while the engine is alive, as the engine's poll would
+        r.backend.engineDown()
+        let starts = r.backend.startCount
+
+        r.postConfigurationChange()
+        #expect(await waitUntil { r.backend.startCount == starts + 1 }, "a stale interruption flag deferred the rebuild")
+        #expect(r.backend.scheduledSamples == Rig.ramp(200, 800))
+        #expect(r.errors.isEmpty)
+    }
+
+    // OC-039-CFGAFTER. given: resume refused (retry far away). when: the system lets go and a configuration
+    // change lands. then: it rebuilds NOW (the interruption latch is gone), tail once.
+    // Red if resume leaves `interrupted` set: the config change would be deferred and nothing would play.
+    @Test func qaAConfigurationChangeAfterARefusedResumeRebuildsImmediately() async throws {
+        let r = try Rig(retryDelay: .seconds(60))
+        await qaUnended(r)
+        r.backend.activateError = interruptionError
+        r.output.resume()
+        let starts = r.backend.startCount
+        r.backend.activateError = nil
+
+        r.postConfigurationChange()
+        #expect(await waitUntil { r.backend.startCount == starts + 1 })
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+        #expect(r.errors.isEmpty)
+    }
+
+    // OC-039-NEXTCFG. After the resume worked, a later configuration change continues from the NEW position.
+    @Test func qaALaterConfigurationChangeAfterTheResumeContinuesFromTheNewPosition() async throws {
+        let r = try Rig()
+        await qaUnended(r)
+        r.output.resume()
+        r.backend.advance(100)
+        #expect(r.output.playedFrames == 400)
+        r.backend.engineDown()
+        let starts = r.backend.startCount
+
+        r.postConfigurationChange()
+        #expect(await waitUntil { r.backend.startCount == starts + 1 })
+        #expect(r.backend.scheduledSamples == Rig.ramp(400, 600))
+        #expect(r.errors.isEmpty)
+    }
+
+    // OC-039-AGAIN. After an unended resume, a NEW interruption is tracked again: a config change during it
+    // waits for the resume, and that resume works the same way.
+    @Test func qaASecondUnendedInterruptionAfterTheFirstResumeIsHandledTheSameWay() async throws {
+        let r = try Rig()
+        await qaUnended(r)
+        r.output.resume()
+        r.backend.advance(100)
+
+        r.postInterruption(began: true)
+        r.output.pause()
+        r.backend.engineDown()
+        try? await Task.sleep(for: .milliseconds(50))
+        let starts = r.backend.startCount
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(r.backend.startCount == starts, "second interruption: the rebuild waits for the listener")
+
+        r.output.resume()
+        #expect(r.backend.startCount == starts + 1)
+        #expect(r.backend.scheduledSamples == Rig.ramp(400, 600))
+        #expect(r.errors.isEmpty)
+    }
+
+    // OC-039-TRACE. The unended resume is traced once; an ordinary resume (no interruption) is not.
+    @Test func qaTheUnendedResumeIsTracedOnceAndAnOrdinaryResumeIsNot() async throws {
+        let r = try Rig()
+        let marker = "TASK039-QA-\(UUID().uuidString)"
+        NarrationTrace.shared.record(marker)
+        await qaUnended(r)
+        r.output.resume()
+        r.output.resume()
+        let traced = traceAfter(marker)
+        #expect(traced.components(separatedBy: unendedTraceLine).count - 1 == 1)
+
+        let r2 = try Rig()
+        let marker2 = "TASK039-QA-\(UUID().uuidString)"
+        NarrationTrace.shared.record(marker2)
+        r2.output.enqueue(Rig.ramp(0, 1000))
+        r2.backend.advance(300)
+        r2.output.pause()
+        let starts = r2.backend.startCount
+        r2.output.resume()
+        #expect(!traceAfter(marker2).contains(unendedTraceLine))
+        #expect(r2.backend.startCount == starts, "engine alive: no rebuild")
+        #expect(r2.backend.scheduledSamples == Rig.ramp(0, 1000))
+    }
+}
+
+// MARK: - TASK-039 QA (Worf): the ReadingSession path end to end (real output on the fake backend)
+
+private final class QASynth: PocketSynthesizing, @unchecked Sendable {
+    let sampleRate = 24_000.0
+    func prepare() async throws {}
+    func synthesize(text: String, voice: String) async throws -> [Float] {
+        let words = max(1, text.split(whereSeparator: \.isWhitespace).count)
+        let n = Int(0.3 * Double(words) * sampleRate)
+        return (0..<n).map { i in i == 0 ? 0.5 : Float(sin(Double(i) * 0.05)) * 0.5 }
+    }
+    func shutdown() async {}
+}
+
+@MainActor
+private struct QASessionRig {
+    let center = NotificationCenter()
+    let backend = FakeBackend()
+    let output: AVAudioEngineHDOutput
+    let engine: PocketSpeechEngine
+
+    init(retryDelay: Duration = .seconds(1), retryWindow: Duration = .seconds(5)) {
+        output = AVAudioEngineHDOutput(backend: backend, notificationCenter: center,
+                                       restartRetryDelay: retryDelay, restartRetryWindow: retryWindow)
+        var c = PocketSpeechEngine.Configuration()
+        c.prepareTimeout = 120
+        c.synthTimeout = 10
+        c.alignTimeout = 0.15
+        c.tick = .milliseconds(5)
+        c.backPressurePoll = .milliseconds(10)
+        c.stallLimit = 600          // far above any test: only the output's own window can fail HD here
+        engine = PocketSpeechEngine(synthesizer: QASynth(), aligner: nil, output: output, configuration: c)
+    }
+
+    func post(began: Bool, shouldResume: Bool = false) {
+        var info: [AnyHashable: Any] = [AVAudioSessionInterruptionTypeKey: (began ? AVAudioSession.InterruptionType.began : .ended).rawValue]
+        if !began { info[AVAudioSessionInterruptionOptionKey] = shouldResume ? AVAudioSession.InterruptionOptions.shouldResume.rawValue : 0 }
+        center.post(name: AVAudioSession.interruptionNotification, object: nil, userInfo: info)
+    }
+}
+
+extension HDReadingSessionTests {
+
+    private func qaStartedHD(_ rig: QASessionRig) async throws -> Env {
+        let env = try Env(installModels: true, enabled: true, notificationCenter: rig.center, hdEngineFactory: { _ in rig.engine })
+        try await env.loadAndPickBigChapter()
+        env.session.play()
+        #expect(await waitUntil(timeout: 10) { rig.backend.scheduledFrames > 0 && rig.backend.playCount > 0 })
+        rig.backend.advance(2000)
+        #expect(await waitUntil(timeout: 10) { env.session.playbackPhase == .playing })
+        return env
+    }
+
+    // OC-039-E2E-1. given: HD playing, the system says an interruption began and NEVER says it ended, the
+    // system takes the engine. when: the listener presses play (on-screen button or lock screen).
+    // then: HD rebuilds and continues at the paused frame; no failure, no fallback.
+    // Red if output.resume() leaves its own interrupted flag set (engine never restarts).
+    @Test(arguments: [false, true])
+    func qaPlayAfterAnInterruptionTheSystemNeverEndedResumesHDFromThePausedFrame(viaRemote: Bool) async throws {
+        let rig = QASessionRig()
+        let env = try await qaStartedHD(rig)
+
+        rig.post(began: true)
+        try? await Task.sleep(for: .milliseconds(60))      // the output's observer hops to the main actor
+        #expect(!env.session.isPlaying)
+        #expect(env.session.isPaused)
+        let before = rig.backend.scheduledSamples
+        rig.backend.engineDown()
+        let starts = rig.backend.startCount
+
+        if viaRemote { env.session.remotePlay() } else { env.session.togglePlay() }
+
+        #expect(env.session.isPlaying)
+        #expect(env.session.playbackPhase == .playing)
+        #expect(rig.backend.startCount == starts + 1, "the engine must be rebuilt by the play press")
+        #expect(rig.backend.isEngineRunning)
+        let after = rig.backend.scheduledSamples
+        #expect(after.count >= before.count - 2000)
+        #expect(Array(after.prefix(before.count - 2000)) == Array(before.dropFirst(2000)), "continues at frame 2000, nothing repeated or skipped")
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(env.session.hdNotice == nil)
+        #expect(env.settings.lastFailure == nil)
+        #expect(env.session.activeEngineName == "HD (Pocket)")
+        #expect(env.session.isPlaying)
+        await env.tearDown()
+    }
+
+    // OC-039-E2E-2. The listener had paused FIRST, then the call began (the session ignores .began while
+    // paused), then play with no .ended.
+    @Test func qaPlayAfterAUserPauseThenAnUnendedInterruptionResumesHD() async throws {
+        let rig = QASessionRig()
+        let env = try await qaStartedHD(rig)
+        env.session.pause()
+        rig.post(began: true)
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(env.session.isPaused)
+        rig.backend.engineDown()
+        let starts = rig.backend.startCount
+
+        env.session.togglePlay()
+
+        #expect(env.session.isPlaying)
+        #expect(rig.backend.startCount == starts + 1)
+        #expect(rig.backend.isEngineRunning)
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(env.session.hdNotice == nil)
+        #expect(env.session.activeEngineName == "HD (Pocket)")
+        await env.tearDown()
+    }
+
+    // OC-039-E2E-3. given: the play press recovered HD. when: the system's .ended (shouldResume) finally
+    // arrives. then: nothing is rebuilt or toggled; still playing on HD.
+    @Test func qaALateEndedAfterTheListenerAlreadyResumedChangesNothing() async throws {
+        let rig = QASessionRig()
+        let env = try await qaStartedHD(rig)
+        rig.post(began: true)
+        try? await Task.sleep(for: .milliseconds(60))
+        rig.backend.engineDown()
+        env.session.togglePlay()
+        let starts = rig.backend.startCount
+
+        rig.post(began: false, shouldResume: true)
+        try? await Task.sleep(for: .milliseconds(200))
+
+        #expect(env.session.isPlaying)
+        #expect(rig.backend.startCount == starts)
+        #expect(env.session.hdNotice == nil)
+        #expect(env.session.activeEngineName == "HD (Pocket)")
+        await env.tearDown()
+    }
+
+    // OC-039-E2E-4. given: began (no ended), the listener pressed play, then paused again. when: the late
+    // .ended(shouldResume) lands. then: it must NOT start playback behind the listener's pause.
+    // Red if the session's interruption latch survives leaving the paused state.
+    @Test func qaALateEndedAfterResumeThenPauseDoesNotRestartPlayback() async throws {
+        let rig = QASessionRig()
+        let env = try await qaStartedHD(rig)
+        rig.post(began: true)
+        try? await Task.sleep(for: .milliseconds(60))
+        rig.backend.engineDown()
+        env.session.togglePlay()
+        env.session.pause()
+        let starts = rig.backend.startCount
+
+        rig.post(began: false, shouldResume: true)
+        try? await Task.sleep(for: .milliseconds(200))
+
+        #expect(!env.session.isPlaying)
+        #expect(env.session.isPaused)
+        #expect(rig.backend.startCount == starts)
+        await env.tearDown()
+    }
+
+    // OC-039-E2E-5. given: began (no ended), the system keeps refusing the session when play is pressed.
+    // then: the output's retry window (not the 8 s watchdog; the stall limit is 600 s here) reports,
+    // and the session carries on (recovery policy decides retry vs stay on Apple; not asserted here).
+    @Test func qaAStillRefusedPlayAfterAnUnendedInterruptionFallsBackThroughTheRetryWindow() async throws {
+        let rig = QASessionRig(retryDelay: .milliseconds(20), retryWindow: .milliseconds(400))
+        let env = try await qaStartedHD(rig)
+        rig.post(began: true)
+        try? await Task.sleep(for: .milliseconds(60))
+        rig.backend.engineDown()
+        rig.backend.activateError = interruptionError
+        let activations = rig.backend.activateCount
+
+        env.session.togglePlay()
+
+        #expect(await waitUntil(timeout: 5) { env.session.hdNotice != nil }, "never reported: silent until a watchdog")
+        #expect(env.session.hdNotice?.contains("Audio engine would not restart") == true)
+        #expect(rig.backend.activateCount >= activations + 2, "it kept asking inside the window")
+        #expect(env.session.isPlaying, "never silence: Apple covers while HD is down")
+        #expect(env.settings.lastFailure?.contains("Audio engine would not restart") == true)
+        await env.tearDown()
+    }
+
+    // OC-039-E2E-6. given: the same refusal, but the system lets go inside the window. then: HD recovers by
+    // itself, no notice.
+    @Test func qaARefusalThatClearsInsideTheWindowKeepsHDPlaying() async throws {
+        let rig = QASessionRig(retryDelay: .milliseconds(20), retryWindow: .seconds(30))
+        let env = try await qaStartedHD(rig)
+        rig.post(began: true)
+        try? await Task.sleep(for: .milliseconds(60))
+        rig.backend.engineDown()
+        rig.backend.activateError = interruptionError
+        let activations = rig.backend.activateCount, starts = rig.backend.startCount
+
+        env.session.togglePlay()
+        #expect(await waitUntil { rig.backend.activateCount >= activations + 3 })
+        #expect(env.session.hdNotice == nil)
+        rig.backend.activateError = nil
+        #expect(await waitUntil { rig.backend.startCount == starts + 1 })
+        #expect(rig.backend.isEngineRunning)
+        #expect(env.session.hdNotice == nil)
+        #expect(env.session.activeEngineName == "HD (Pocket)")
+        await env.tearDown()
+    }
+}

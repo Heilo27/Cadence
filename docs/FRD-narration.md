@@ -28,6 +28,7 @@ Narration pauses between sentences, not inside them. One rule decides this for t
 - AC2: Losing headphones or a Bluetooth speaker pauses narration, and it stays paused.
 - AC3: An interruption never switches the HD voice to the Apple voice.
 - AC4: If the HD voice cannot restart, it retries for about 5 seconds, then falls back to the Apple voice. Narration is never left silent.
+- AC5: Pressing play after an interruption the system never ended (it said an interruption began and never said it ended) resumes the HD voice at the same word, with no stall failure and no fallback to the Apple voice. Pressing play is the listener taking audio back; if the system still refuses at that moment, the AC4 retry applies.
 
 ## NAR-5 Lock screen
 - AC1: Play and Pause work from the lock screen and from AirPods. Play resumes a paused read where it stopped.

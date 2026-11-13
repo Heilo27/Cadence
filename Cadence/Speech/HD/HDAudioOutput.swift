@@ -272,6 +272,15 @@ final class AVAudioEngineHDOutput: HDAudioOutput {
 
     func resume() {
         paused = false
+        // An explicit resume is the user taking audio back. The system does not promise an
+        // interruption-ended notification, so an interruption we saw begin and never saw end must
+        // not hold the rebuild back (it left the engine stopped until the watchdog failed the
+        // session). If the system still refuses, `rebuildEngine` retries within its window.
+        if interrupted {
+            interrupted = false
+            firstRefusal = nil
+            NarrationTrace.shared.record("hd.output resume clears unended interruption")
+        }
         // The system may have stopped the engine while we were paused or interrupted.
         // Rebuild from the last played frame rather than trusting what survived in the player.
         if needsRebuild || !backend.isEngineRunning {
