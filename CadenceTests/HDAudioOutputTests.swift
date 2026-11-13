@@ -998,3 +998,142 @@ extension HDAudioOutputTests {
         #expect(r.backend.scheduledSamples == Rig.ramp(200, 800))
     }
 }
+
+// MARK: - TASK-039: an interruption the system never ended
+
+/// Device trace 2026-11-12: an interruption began, iOS never sent `.ended`, the listener pressed play.
+/// The output's own `interrupted` flag was still set, so the rebuild was deferred forever and the
+/// watchdog failed the session ("playback stalled"). An explicit resume takes the audio back.
+extension HDAudioOutputTests {
+
+    /// The session pauses on `.began`; the system then takes the engine away. No `.ended` follows.
+    private func unendedInterruption(_ r: Rig) {
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(300)
+        r.postInterruption(began: true)
+        r.output.pause()
+        r.backend.engineDown()
+    }
+
+    // AC1. given: began, pause, engine lost, no ended. when: resume. then: the engine restarts and
+    // the unplayed tail plays from the paused frame; nothing is reported.
+    @Test func resumeAfterAnInterruptionThatNeverEndedRebuildsAndPlaysFromThePausedFrame() async throws {
+        let r = try Rig()
+        unendedInterruption(r)
+        try? await Task.sleep(for: .milliseconds(50))   // the notification hops to the main actor
+        let starts = r.backend.startCount
+
+        r.output.resume()
+
+        #expect(r.backend.startCount == starts + 1, "resume must restart the engine")
+        #expect(r.backend.isEngineRunning)
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700), "continues at the paused word, nothing repeated or lost")
+        #expect(r.backend.playWithEngineDown == 0)
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(r.errors.isEmpty, "no stall failure, no fallback")
+    }
+
+    // AC1 (ordering). given: the interruption-began notification lands AFTER the pause, as the
+    // system may deliver it. then: the same.
+    @Test func resumeAfterAnUnendedInterruptionWorksWhenTheNotificationLandsAfterThePause() async throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(300)
+        r.output.pause()
+        r.postInterruption(began: true)
+        try? await Task.sleep(for: .milliseconds(50))
+        r.backend.engineDown()
+        let starts = r.backend.startCount
+
+        r.output.resume()
+
+        #expect(r.backend.startCount == starts + 1)
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+        #expect(r.errors.isEmpty)
+    }
+
+    // AC1. A real `.ended` after the user already resumed must not disturb the running engine.
+    @Test func aLateEndedAfterTheResumeLeavesThePlayingEngineAlone() async throws {
+        let r = try Rig()
+        unendedInterruption(r)
+        try? await Task.sleep(for: .milliseconds(50))
+        r.output.resume()
+        let starts = r.backend.startCount
+
+        r.postInterruption(began: false)
+        try? await Task.sleep(for: .milliseconds(150))
+
+        #expect(r.backend.startCount == starts, "nothing left to rebuild")
+        #expect(r.errors.isEmpty)
+    }
+
+    // AC2. given: the same, but the system still refuses the session on that resume. then: nothing is
+    // reported while the retry window is open; the retry recovers by itself once the system lets go.
+    @Test func aRefusalOnTheResumeAfterAnUnendedInterruptionRetriesInsteadOfWaitingSilently() async throws {
+        let r = try Rig(retryDelay: .milliseconds(5))
+        unendedInterruption(r)
+        try? await Task.sleep(for: .milliseconds(50))
+        r.backend.activateError = interruptionError
+        let activations = r.backend.activateCount
+
+        r.output.resume()
+        #expect(await waitUntil { r.backend.activateCount >= activations + 3 }, "must keep asking, not park until a watchdog")
+        #expect(r.errors.isEmpty, "the window is still open")
+        #expect(r.backend.isEngineRunning == false)
+
+        r.backend.activateError = nil
+        let starts = r.backend.startCount
+        #expect(await waitUntil { r.backend.startCount == starts + 1 })
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+        #expect(r.errors.isEmpty)
+    }
+
+    // AC2. given: a refusal that never clears. then: one report once the window closes, and no more asks.
+    @Test func aRefusalThatNeverClearsAfterAnUnendedInterruptionReportsOnceWhenTheWindowCloses() async throws {
+        let r = try Rig(retryDelay: .milliseconds(5))
+        unendedInterruption(r)
+        try? await Task.sleep(for: .milliseconds(50))
+        r.backend.activateError = interruptionError
+
+        r.output.resume()
+        #expect(r.errors.isEmpty)
+        r.time.advance(.seconds(5))
+        #expect(await waitUntil { !r.errors.isEmpty })
+        let after = r.backend.activateCount
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(r.backend.activateCount == after, "no ask after the report")
+        #expect(r.errors.count == 1)
+        #expect(r.errors.first?.hasPrefix("Audio engine would not restart") == true)
+    }
+
+    // AC3. given: began (never ended), paused, then a configuration change. then: still nothing
+    // restarts behind the listener; the deferred rebuild runs on resume.
+    @Test func aConfigurationChangeWhilePausedAfterAnUnendedInterruptionStaysDeferredToResume() async throws {
+        let r = try Rig()
+        unendedInterruption(r)
+        try? await Task.sleep(for: .milliseconds(50))
+        let starts = r.backend.startCount, activations = r.backend.activateCount
+
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(r.backend.startCount == starts && r.backend.activateCount == activations, "paused: nothing may restart")
+        #expect(r.backend.isEngineRunning == false)
+        #expect(r.errors.isEmpty)
+
+        r.output.resume()
+        #expect(r.backend.startCount == starts + 1)
+        #expect(r.backend.scheduledSamples == Rig.ramp(300, 700))
+        #expect(r.errors.isEmpty)
+    }
+
+    // The deferral is unchanged for a live interruption the listener has not resumed from.
+    @Test func aConfigurationChangeDuringAnInterruptionStillWaitsWhenNobodyResumes() async throws {
+        let r = try Rig()
+        unendedInterruption(r)
+        try? await Task.sleep(for: .milliseconds(50))
+        let starts = r.backend.startCount
+        r.postConfigurationChange()
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(r.backend.startCount == starts)
+    }
+}
