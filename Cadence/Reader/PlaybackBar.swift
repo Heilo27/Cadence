@@ -12,7 +12,7 @@ struct PlaybackBar: View {
     var onDialogPresentedChange: (Bool) -> Void = { _ in }
 
     /// Speeds offered here and for the Library Settings default (one list).
-    static let speedChoices: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
+    static let speedChoices: [Double] = SpeechTuning.speedSteps
     private var rates: [Double] { Self.speedChoices }
 
     var body: some View {

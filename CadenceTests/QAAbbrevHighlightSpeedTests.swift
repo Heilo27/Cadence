@@ -277,7 +277,7 @@ struct QASpeedTests {
         #expect(SpeechTuning.ratePercent(for: 0.1) == "1%")
         #expect(SpeechTuning.ratePercent(for: 5.0) == "310%")
         #expect(SpeechTuning.ratePercent(for: 2.5) == "250%")
-        #expect(SpeechTuning.speedRange == 0.5...3.0)
+        #expect(SpeechTuning.speedRange == 0.7...1.5)
     }
 
     /// OC-SP-03. Monotonic across the whole slider (0.05 steps), strictly increasing at the
@@ -308,13 +308,13 @@ struct QASpeedTests {
         #expect(SpeechTuning.mapRate(1.0) == 0.5)
     }
 
-    /// OC-SP-05. HD Pocket clamp is the same 0.5...3.0 range, not the old 2.0 cap.
-    /// Red if: the clamp goes back to 2.0 (2.5 and 3.0 would come back 2.0).
+    /// OC-SP-05. HD Pocket clamp is the reader's 0.7...1.5 range (NAR-3, TASK-041).
+    /// Red if: the clamp drifts from SpeechTuning.speedRange.
     @Test func pocketClampMatchesTheSliderRange() {
-        #expect(AVAudioEngineHDOutput.clampedPlaybackRate(2.5) == 2.5)
-        #expect(AVAudioEngineHDOutput.clampedPlaybackRate(3.0) == 3.0)
-        #expect(AVAudioEngineHDOutput.clampedPlaybackRate(4.0) == 3.0)
-        #expect(AVAudioEngineHDOutput.clampedPlaybackRate(0.1) == 0.5)
+        #expect(AVAudioEngineHDOutput.clampedPlaybackRate(1.5) == 1.5)
+        #expect(AVAudioEngineHDOutput.clampedPlaybackRate(0.7) == Float(0.7))
+        #expect(AVAudioEngineHDOutput.clampedPlaybackRate(3.0) == 1.5)
+        #expect(AVAudioEngineHDOutput.clampedPlaybackRate(0.1) == Float(0.7))
     }
 
     /// OC-SP-06. The SSML an utterance is actually built from carries the rate (SSML ignores

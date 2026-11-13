@@ -20,8 +20,9 @@ Narration pauses between sentences, not inside them. One rule decides this for t
 - AC5: Resuming from the middle of a chapter (a saved position) starts the highlight on the saved word, with the same word counts as reading from the start.
 
 ## NAR-3 Speed
-- AC1: Every speed step from 0.5x to 3x is audibly different from its neighbours, on both voices.
+- AC1: The reader offers exactly nine speeds, 0.7x to 1.5x in 0.1x steps (0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5), and nothing faster than 1.5x. The playback bar, the New Books default and the lock screen offer the same list. Every step is audibly different from its neighbours, on both voices.
 - AC2: Changing speed while reading takes effect at once, from the current word.
+- AC3: A speed saved by an earlier version outside this list (a book at 2x, a default of 1.25x) reads at the nearest offered step (2x becomes 1.5x, 1.25x becomes 1.3x, 0.5x becomes 0.7x).
 
 ## NAR-4 Interruptions
 - AC1: A call, Siri or an alarm pauses narration. When the system allows, it resumes at the same word.
@@ -44,6 +45,7 @@ How a written word is said, without changing what is shown. The word on screen s
 - AC1b: Accepted limits. "Dr." is always read "Doctor", including a street ("Elm Dr.", "Drive"), and "Ms." is always read "Miz", including a unit. A Pronunciations entry can override the reading but it is not a fix: an entry for "Dr" replaces the spoken form of every "Dr" in every book (so "Dr. Smith" would be read with it too), and it keeps the period, which the voice may read as a pause. The lexicon has no per-sentence or per-book scope.
 - AC2: Honorifics keep the sentence's natural pacing: a sentence with an honorific is spoken with the same emphasis and pauses as one without. The highlight stays on the written word (no drift over a whole chapter).
 - AC3: A pronunciation entry for a word also covers its plural and possessive forms: an entry for "Weasley" covers "Weasleys", "Weasley's", "Weasley’s" and "Weasleys'", with the ending spoken as written. Otherwise whole words only: "Sam" does not change "Samuel", and "Weasleyish" is left alone.
+- AC5: Pronunciation entries apply on both voices: the HD voice speaks the respelling in place of the written word, with the highlight on the written word, exactly as the Apple voice does.
 - AC4: A pronunciation entry no longer drops a sentence's natural pacing. The sentence keeps its emphasis and pauses, and the respelling is spoken in place of the written word. A respelling of several words is highlighted as the one written word.
 
 ## NAR-7 Preparing narration

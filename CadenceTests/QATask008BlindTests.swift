@@ -483,17 +483,17 @@ struct QAReaderTests {
 
     /// Red if: Library Settings defaults are ignored for a never-opened book, or overwrite an opened book's own settings.
     @Test func libraryDefaultsApplyToNewBooksAndNeverOverwriteExistingOnes() throws {
-        UserDefaults.standard.set(1.75, forKey: "defaultSpeechRate")
+        UserDefaults.standard.set(1.3, forKey: "defaultSpeechRate")
         UserDefaults.standard.set("male", forKey: "defaultVoiceGender")
         let fresh = try Env(progress: nil)
         let library = LibraryStore()
         let s1 = ReadingSession(book: fresh.book, context: fresh.context, library: library)
-        #expect(s1.speechRate == 1.75)
+        #expect(s1.speechRate == 1.3)
         #expect(s1.voiceGender == .male)
 
-        let opened = try Env(progress: ReadingProgress(speechRate: 0.5, voiceGender: "female"))
+        let opened = try Env(progress: ReadingProgress(speechRate: 0.8, voiceGender: "female"))
         let s2 = ReadingSession(book: opened.book, context: opened.context, library: LibraryStore())
-        #expect(s2.speechRate == 0.5)
+        #expect(s2.speechRate == 0.8)
         #expect(s2.voiceGender == .female)
     }
 

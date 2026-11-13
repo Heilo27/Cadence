@@ -42,7 +42,7 @@ final class LibraryStore {
         let d = UserDefaults.standard
         appearance = AppAppearance(rawValue: d.string(forKey: "appearance") ?? "") ?? .system
         defaultVoiceGender = d.string(forKey: "defaultVoiceGender") ?? "female"
-        defaultSpeechRate = d.object(forKey: "defaultSpeechRate") as? Double ?? 1.0
+        defaultSpeechRate = SpeechTuning.snappedSpeed(d.object(forKey: "defaultSpeechRate") as? Double ?? 1.0)
         // HD Voice is not a library default: there is one switch for it, `HDVoiceSettings.isEnabled`
         // (default ON). A `preferHDVoice` value stored by an earlier build is simply never read.
     }

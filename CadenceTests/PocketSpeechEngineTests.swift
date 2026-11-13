@@ -565,3 +565,19 @@ extension PocketSpeechEngineTests {
         #expect(rec.failures.isEmpty)
     }
 }
+
+// TASK-040: the HD voice speaks the user's pronunciation corrections (it was sent an empty lexicon).
+extension PocketSpeechEngineTests {
+    /// Red if: the HD engine stops passing its lexicon snapshot to SpokenForms (the written word is synthesized).
+    @Test func pronunciationRespellingsReachTheSynthesizerAndTheHighlightStaysOnTheWrittenToken() async {
+        let text = "Hermione waved. It was fine."
+        let synth = StubSynth(), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.pronunciationEntries = [PronunciationLexicon.Entry(word: "Hermione", spokenAs: "her my oh nee")]
+        engine.speak(text: text, tokens: Tokenizer.tokenize(text), from: 0, rate: 1.0, gender: .female)
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(synth.texts == ["her my oh nee waved.", "It was fine."])
+        #expect(rec.words.map(\.tokenIndex) == Array(0..<5))
+        #expect(rec.failures.isEmpty)
+    }
+}

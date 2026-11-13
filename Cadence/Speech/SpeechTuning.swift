@@ -310,12 +310,25 @@ enum SpeechTuning {
         RatePoint(multiplier: 3.0,  percent: 310, plainRate: 0.83),
     ]
 
-    /// The reader's speed range (the UI offers 0.5x...3x).
-    static let speedRange: ClosedRange<Double> = 0.5...3.0
+    /// The reader's speed range: 0.7x...1.5x (NAR-3). The calibration table above reaches further;
+    /// it is measured data, not the offer.
+    static let speedRange: ClosedRange<Double> = 0.7...1.5
+
+    /// The speeds the reader offers (playback bar, library default, lock screen): 0.7x...1.5x in
+    /// 0.1x steps. The ONE list.
+    static let speedSteps: [Double] = (7...15).map { Double($0) / 10 }
+
+    /// A stored or requested speed, put on the nearest offered step (a book saved at 2x by an
+    /// earlier build reads at 1.5x; 1.25x reads at 1.3x).
+    static func snappedSpeed(_ rate: Double) -> Double {
+        guard rate.isFinite else { return 1.0 }
+        let step = ((rate * 10).rounded() / 10)
+        return min(max(step, speedRange.lowerBound), speedRange.upperBound)
+    }
 
     private static func interpolate(_ multiplier: Double, _ value: (RatePoint) -> Double) -> Double {
-        let m = min(max(multiplier, speedRange.lowerBound), speedRange.upperBound)
         let t = rateTable
+        let m = min(max(multiplier, t[0].multiplier), t[t.count - 1].multiplier)
         for i in 1..<t.count where m <= t[i].multiplier {
             let lo = t[i - 1], hi = t[i]
             let f = (m - lo.multiplier) / (hi.multiplier - lo.multiplier)
@@ -331,7 +344,7 @@ enum SpeechTuning {
         return "\(Int(interpolate(multiplier) { $0.percent }.rounded()))%"
     }
 
-    /// Map a human speaking-rate multiplier (0.5x...3x) onto AVSpeech's plain `rate` scale
+    /// Map a human speaking-rate multiplier (calibrated 0.5x...3x) onto AVSpeech's plain `rate` scale
     /// (used for plain-text utterances; SSML utterances use `ratePercent`). Interpolates the
     /// calibration table: strictly increasing and always inside the valid range.
     static func mapRate(_ multiplier: Double) -> Float {

@@ -219,6 +219,7 @@ final class ReadingSession {
             synthesizer: FluidPocketSynthesizer(directory: hdStore.rootDirectory),
             aligner: SpeechAnalyzerWordAligner(),
             output: AVAudioEngineHDOutput())
+        hd.pronunciationEntries = library.pronunciation.entries
         wire(hd)
         hdEngine = hd
         return hd
@@ -303,10 +304,10 @@ final class ReadingSession {
         if let p = book.progress {
             chapterIndex = p.chapterIndex
             highlightedTokenIndex = p.wordIndex
-            speechRate = p.speechRate
+            speechRate = SpeechTuning.snappedSpeed(p.speechRate)
             voiceGender = VoiceGender(rawValue: p.voiceGender) ?? .female
         } else {
-            speechRate = library.defaultSpeechRate
+            speechRate = SpeechTuning.snappedSpeed(library.defaultSpeechRate)
             voiceGender = VoiceGender(rawValue: library.defaultVoiceGender) ?? .female
         }
         // Streaming prosody is ON by default when the model is available; the
@@ -603,7 +604,7 @@ final class ReadingSession {
     /// A change also invalidates any paused buffer so resume replays at the new
     /// rate rather than continuing the stale one.
     func setSpeechRate(_ rate: Double) {
-        speechRate = rate
+        speechRate = SpeechTuning.snappedSpeed(rate)
         saveProgress(throttled: true)
         isPaused = false
         if isPlaying {

@@ -70,10 +70,10 @@ final class NowPlayingController {
 
         // Playback rate → reading speed.
         center.changePlaybackRateCommand.supportedPlaybackRates =
-            [0.75, 1.0, 1.25, 1.5, 1.75, 2.0].map { NSNumber(value: $0) }
+            SpeechTuning.speedSteps.map { NSNumber(value: $0) }
         center.changePlaybackRateCommand.addTarget { [weak self] event in
             guard let e = event as? MPChangePlaybackRateCommandEvent else { return .commandFailed }
-            self?.session?.setSpeechRate(Double(e.playbackRate))
+            self?.session?.setSpeechRate(SpeechTuning.snappedSpeed(Double(e.playbackRate)))
             self?.refresh(); return .success
         }
 

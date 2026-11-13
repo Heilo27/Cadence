@@ -90,10 +90,30 @@ struct SpeechSpeedTests {
     // MARK: Pocket HD
 
     @Test func hdPlaybackRateCoversTheWholeUIRange() {
-        for rate in [0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0] {
+        for rate in SpeechTuning.speedSteps {
             #expect(AVAudioEngineHDOutput.clampedPlaybackRate(rate) == Float(rate), "\(rate)x")
         }
-        #expect(AVAudioEngineHDOutput.clampedPlaybackRate(4.0) == 3.0)
-        #expect(AVAudioEngineHDOutput.clampedPlaybackRate(0.1) == 0.5)
+        #expect(AVAudioEngineHDOutput.clampedPlaybackRate(4.0) == 1.5)
+        #expect(AVAudioEngineHDOutput.clampedPlaybackRate(0.1) == Float(0.7))
+    }
+
+    // MARK: TASK-041 speed steps (NAR-3)
+
+    /// Red if: the offer gains or loses a step, or goes past 1.5x.
+    @Test func theReaderOffersExactlyPointSevenToOnePointFiveByTenths() {
+        #expect(SpeechTuning.speedSteps == [0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5])
+        #expect(PlaybackBar.speedChoices == SpeechTuning.speedSteps)
+    }
+
+    /// Red if: a rate saved by an earlier build (0.5x, 1.25x, 2x, 3x) is used as-is.
+    @Test(arguments: [(0.5, 0.7), (0.75, 0.8), (1.0, 1.0), (1.25, 1.3), (1.75, 1.5), (2.0, 1.5), (3.0, 1.5), (Double.nan, 1.0)])
+    func savedRatesSnapToTheNearestStep(saved: Double, expected: Double) {
+        #expect(SpeechTuning.snappedSpeed(saved) == expected)
+    }
+
+    /// Every step is audibly different on the system voice: strictly increasing prosody percent.
+    @Test func everyStepHasItsOwnProsodyRate() {
+        let percents = SpeechTuning.speedSteps.map { Int(SpeechTuning.ratePercent(for: $0)?.dropLast() ?? "100") ?? -1 }
+        for i in 1..<percents.count { #expect(percents[i] > percents[i - 1], "\(SpeechTuning.speedSteps[i])x") }
     }
 }

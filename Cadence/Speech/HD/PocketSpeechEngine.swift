@@ -48,6 +48,10 @@ final class PocketSpeechEngine: SpeechEngine {
     var onFailure: ((String) -> Void)?
     var onDidBeginAudio: (() -> Void)?
 
+    /// A snapshot of the user's pronunciation corrections (set by the session, as for the Apple
+    /// engine). The voice speaks the respelling; the highlight stays on the written word.
+    var pronunciationEntries: [PronunciationLexicon.Entry] = []
+
     // MARK: State
 
     private struct Mark {
@@ -287,9 +291,9 @@ final class PocketSpeechEngine: SpeechEngine {
         let sr = sampleRate
         var audio: [Float] = []
         let startedSynthesis = ContinuousClock.now
-        // The voice speaks honorifics as words ("Mr." -> "Mister"), from the same table as the
-        // system voice. The highlight stays on the written words (`tokens`).
-        let spoken = SpokenForms.plain(layout: sentence.layout, entries: [], honorifics: true)
+        // The voice speaks pronunciation respellings and honorifics ("Mr." -> "Mister"), from the
+        // same tables as the system voice. The highlight stays on the written words (`tokens`).
+        let spoken = SpokenForms.plain(layout: sentence.layout, entries: pronunciationEntries, honorifics: true)
         for (i, chunk) in PocketTextChunker.chunks(for: spoken.text).enumerated() {
             let raw = try await withFirstResult(timeout: config.synthTimeout) {
                 try await synth.synthesize(text: chunk, voice: voice)
