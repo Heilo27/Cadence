@@ -53,6 +53,10 @@ func withFirstResult<T: Sendable>(
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
             let gate = ResumeOnce<T>(continuation)
             gateBox.set(gate)
+            if Task.isCancelled {
+                gate.resume(with: .failure(CancellationError()))
+                return
+            }
             let work = Task {
                 do { gate.resume(with: .success(try await operation())) }
                 catch { gate.resume(with: .failure(error)) }

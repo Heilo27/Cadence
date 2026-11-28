@@ -198,6 +198,7 @@ final class PocketSpeechEngine: SpeechEngine {
         warmTask = Task { [weak self] in
             do {
                 await pendingRelease?.value
+                try Task.checkCancellation()
                 try await withFirstResult(timeout: timeout) { try await synth.prepare() }
                 guard let self, self.warmTask != nil else { return }
                 self.isWarm = true
@@ -246,6 +247,7 @@ final class PocketSpeechEngine: SpeechEngine {
             output.setPlaybackRate(rate)
             let synth = synthesizer
             await releaseTask?.value
+            try Task.checkCancellation()
             guard isCurrent(run) else { return }
             try await withFirstResult(timeout: config.prepareTimeout) { try await synth.prepare() }
             isWarm = true
