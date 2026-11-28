@@ -221,15 +221,10 @@ struct PositionMigrationEndToEndTests {
 
     /// The seven real books, read-only. Sampled saved positions in every old chapter must land on the
     /// same word of the new text wherever that word still exists. Skipped where the files are absent.
-    @Test func realBooksKeepTheirPlace() throws {
-        // The simulator's NSHomeDirectory is its own container; the Mac's home is SIMULATOR_HOST_HOME.
-        let home = ProcessInfo.processInfo.environment["SIMULATOR_HOST_HOME"] ?? NSHomeDirectory()
-        let dir = URL(fileURLWithPath: home)
-            .appendingPathComponent("Documents/Development/Playwrite/the-second-time/final/epub")
-        let books = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
-            .filter { $0.pathExtension == "epub" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-        guard !books.isEmpty else { return }
-        #expect(books.count == 7, "expected the seven real books, found \(books.count)")
+    @Test(.enabled(if: BookCorpus.present))
+    func realBooksKeepTheirPlace() throws {
+        let books = BookCorpus.epubs
+        #expect(books.count == BookCorpus.expectedBookCount, "expected the real books, found \(books.count)")
 
         var report: [String] = []
         for url in books {

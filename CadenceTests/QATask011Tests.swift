@@ -75,12 +75,12 @@ import Foundation
 @Suite struct QATask011RealBooks {
 
     @Test(.enabled(if: BookCorpus.present))
-    func corpusIsThe304Chapters() throws {
-        // given the seven final epubs, when parsed, then 7 books / 304 chapters (so the per-book tests below are not vacuous)
+    func corpusHasTheExpectedBooksAndChapters() throws {
+        // given the final epubs, when parsed, then the expected books and chapters (so the per-book tests below are not vacuous)
         var chapters = 0
         for url in BookCorpus.epubs { chapters += try QA11.chapters(url).count }
-        #expect(BookCorpus.epubs.count == 7)
-        #expect(chapters == 304)
+        #expect(BookCorpus.epubs.count == BookCorpus.expectedBookCount)
+        #expect(chapters == BookCorpus.expectedChapterCount)
     }
 
     // OC-011-1

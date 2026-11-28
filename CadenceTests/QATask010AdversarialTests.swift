@@ -632,30 +632,24 @@ struct QAT10SessionTests {
 // MARK: - F. The seven real books (read-only), v1 -> v3 and v2 -> v3
 
 struct QAT10RealBooksTests {
-    private static func books() -> [URL] {
-        let home = ProcessInfo.processInfo.environment["SIMULATOR_HOST_HOME"] ?? NSHomeDirectory()
-        let dir = URL(fileURLWithPath: home).appendingPathComponent("Documents/Development/Playwrite/the-second-time/final/epub")
-        return ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
-            .filter { $0.pathExtension == "epub" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-    }
-
     // Every sampled saved place (every 5th word of every chapter) lands on the same word, or on a
     // chapter that v3 no longer has / a head word the v1 extractor leaked. Anything else is WRONG.
-    @Test(.enabled(if: !QAT10RealBooksTests.books().isEmpty, "real books not present on this machine"),
+    @Test(.enabled(if: BookCorpus.present, "real books not present on this machine"),
           arguments: ["v1", "v2"])
     func everySampledPlaceKeepsItsWord(from version: String) throws {
-        let all = Self.books()
-        #expect(all.count == 7)
+        let all = BookCorpus.epubs
+        #expect(all.count == BookCorpus.expectedBookCount)
         var total = 0
         for url in all {
             let legacy = version == "v1" ? LegacyExtraction.chapters(url: url) : LegacyExtractionV2.chapters(url: url)
             let new = try EPUBParser.parse(url: url).chapters.map(ChapterWords.init)
             #expect(!new.isEmpty, "\(url.lastPathComponent)")
             let newSources = Set(new.map(\.sourceID))
+            let mapper = PositionMigration.Mapper(legacy: legacy, new: new)
             var checked = 0, same = 0, headWord = 0, dropped = 0, wrong = 0
             for (c, chapter) in legacy.enumerated() {
                 for w in stride(from: 0, to: chapter.words.count, by: 5) {
-                    let moved = PositionMigration.map(T10Pos(chapter: c, word: w), legacy: legacy, new: new)
+                    let moved = mapper.map(T10Pos(chapter: c, word: w))
                     checked += 1
                     let landed = new.indices.contains(moved.chapter) && new[moved.chapter].words.indices.contains(moved.word)
                     if landed, PositionMigration.normalize(new[moved.chapter].words[moved.word]) == PositionMigration.normalize(chapter.words[w]) {
