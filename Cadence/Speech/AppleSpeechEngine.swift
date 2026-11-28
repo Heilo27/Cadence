@@ -115,10 +115,14 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
             activate: {
                 let session = AVAudioSession.sharedInstance()
                 try session.setCategory(.playback, mode: .spokenAudio)
-                try session.setActive(true)
+                do { try session.setActive(true) }
+                catch { RemoteDiagnostics.sessionActivation(active: true, error: error); throw error }
+                RemoteDiagnostics.sessionActivation(active: true, error: nil)
             },
             deactivate: {
-                try AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+                do { try AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation]) }
+                catch { RemoteDiagnostics.sessionActivation(active: false, error: error); throw error }
+                RemoteDiagnostics.sessionActivation(active: false, error: nil)
             })
     }
     var sessionControl = SessionControl.system

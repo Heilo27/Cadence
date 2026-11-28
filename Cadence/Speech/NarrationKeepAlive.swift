@@ -73,6 +73,10 @@ final class NarrationKeepAlive {
     /// True between `begin()` and `end()`: narration wants the process kept alive.
     private(set) var isWanted = false
 
+    #if DEBUG
+    var diagnosticsBackendRunning: Bool { backend.isRunning }
+    #endif
+
     init(backend: NarrationKeepAliveBackend = SilentEngineBackend(),
          center: NotificationCenter = .default) {
         self.backend = backend

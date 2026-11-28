@@ -25,6 +25,7 @@ final class NowPlayingController {
 
     func attach(to session: ReadingSession) {
         self.session = session
+        RemoteDiagnostics.start()
         if let cover = session.coverArtwork { buildArtwork(from: cover) }
         configureCommandsOnce()
     }
@@ -41,31 +42,48 @@ final class NowPlayingController {
         for c in Self.allCommands(center) { c.removeTarget(nil) }
 
         center.playCommand.addTarget { [weak self] _ in
-            self?.session?.remotePlay(); self?.refresh(); return .success
+            RemoteDiagnostics.command("play", session: self?.session) {
+                self?.session?.remotePlay(); self?.refresh()
+            }
+            return .success
         }
         center.pauseCommand.addTarget { [weak self] _ in
-            self?.session?.remotePause(); self?.refresh(); return .success
+            RemoteDiagnostics.command("pause", session: self?.session) {
+                self?.session?.remotePause(); self?.refresh()
+            }
+            return .success
         }
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
-            self?.session?.togglePlay(); self?.refresh(); return .success
+            RemoteDiagnostics.command("togglePlayPause", session: self?.session) {
+                self?.session?.togglePlay(); self?.refresh()
+            }
+            return .success
         }
 
         // ±15s skip.
         center.skipForwardCommand.preferredIntervals = [NSNumber(value: skipSeconds)]
         center.skipBackwardCommand.preferredIntervals = [NSNumber(value: skipSeconds)]
         center.skipForwardCommand.addTarget { [weak self] _ in
-            self?.skip(by: +1); return .success
+            RemoteDiagnostics.command("skipForward", session: self?.session) { self?.skip(by: +1) }
+            return .success
         }
         center.skipBackwardCommand.addTarget { [weak self] _ in
-            self?.skip(by: -1); return .success
+            RemoteDiagnostics.command("skipBackward", session: self?.session) { self?.skip(by: -1) }
+            return .success
         }
 
         // Chapter skip on the next/previous-track buttons.
         center.nextTrackCommand.addTarget { [weak self] _ in
-            self?.session?.nextChapter(); self?.refresh(); return .success
+            RemoteDiagnostics.command("nextTrack", session: self?.session) {
+                self?.session?.nextChapter(); self?.refresh()
+            }
+            return .success
         }
         center.previousTrackCommand.addTarget { [weak self] _ in
-            self?.session?.previousChapter(); self?.refresh(); return .success
+            RemoteDiagnostics.command("previousTrack", session: self?.session) {
+                self?.session?.previousChapter(); self?.refresh()
+            }
+            return .success
         }
 
         // Playback rate → reading speed.
@@ -73,8 +91,11 @@ final class NowPlayingController {
             SpeechTuning.speedSteps.map { NSNumber(value: $0) }
         center.changePlaybackRateCommand.addTarget { [weak self] event in
             guard let e = event as? MPChangePlaybackRateCommandEvent else { return .commandFailed }
-            self?.session?.setSpeechRate(SpeechTuning.snappedSpeed(Double(e.playbackRate)))
-            self?.refresh(); return .success
+            RemoteDiagnostics.command("changePlaybackRate", session: self?.session) {
+                self?.session?.setSpeechRate(SpeechTuning.snappedSpeed(Double(e.playbackRate)))
+                self?.refresh()
+            }
+            return .success
         }
 
         // Explicitly enable the commands we handle and disable the rest — a stray
@@ -149,6 +170,7 @@ final class NowPlayingController {
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = session.isPlaying ? .playing : .paused
+        RemoteDiagnostics.nowPlayingPublished()
     }
 
     /// Built once per book. The request handler MediaPlayer calls runs on a

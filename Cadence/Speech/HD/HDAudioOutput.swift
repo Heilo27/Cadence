@@ -110,11 +110,15 @@ final class SystemHDPlaybackBackend: HDPlaybackBackend {
     func activateSession() throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playback, mode: .spokenAudio)
-        try session.setActive(true)
+        do { try session.setActive(true) }
+        catch { RemoteDiagnostics.sessionActivation(active: true, error: error); throw error }
+        RemoteDiagnostics.sessionActivation(active: true, error: nil)
     }
 
     func deactivateSession() throws {
-        try AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        do { try AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation]) }
+        catch { RemoteDiagnostics.sessionActivation(active: false, error: error); throw error }
+        RemoteDiagnostics.sessionActivation(active: false, error: nil)
     }
 
     func buildGraph(sampleRate: Double) throws {
