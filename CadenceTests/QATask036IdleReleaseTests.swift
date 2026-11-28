@@ -54,17 +54,45 @@ private final class QAOutput: HDAudioOutput {
     var onError: ((String) -> Void)?
     private var enqueued = 0
     private var played = 0
+    private var reads = 0
+    private var readsAtLastTick = 0
+    private var pump: Task<Void, Never>?
     private(set) var paused = false
+    private(set) var ticks = 0
     var playedFrames: Int {
-        if !paused { played = min(played + 1_200, enqueued) }
+        reads += 1
         return played
     }
-    func prepare(sampleRate: Double) throws {}
+    func tick(frames: Int = 1_200) {
+        guard !paused else { return }
+        played = min(played + frames, enqueued)
+        ticks += 1
+    }
+    func prepare(sampleRate: Double) throws {
+        guard pump == nil else { return }
+        pump = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(5))
+                guard let self else { return }
+                if self.reads > self.readsAtLastTick {
+                    self.readsAtLastTick = self.reads
+                    self.tick()
+                }
+            }
+        }
+    }
     func enqueue(_ samples: [Float]) { enqueued += samples.count }
     func setPlaybackRate(_ rate: Double) {}
     func pause() { paused = true }
     func resume() { paused = false }
-    func stop() { enqueued = 0; played = 0; paused = false }
+    func stop() {
+        pump?.cancel()
+        pump = nil
+        enqueued = 0
+        played = 0
+        readsAtLastTick = 0
+        paused = false
+    }
     func deactivateAudioSession() {}
 }
 
@@ -437,6 +465,26 @@ struct QATask036IdleReleaseTests {
         #expect(rec.words == allWords, "\(rec.words)")
         #expect(rec.failures.isEmpty)
         #expect(synth.count("synth-NOT-LOADED") == 0)
+    }
+
+    @Test func theDelayExpiringInsideTheInitialPrepareNeverLeavesModelsLoadedWhilePausedAndResumeReadsEveryWordOnce() async {
+        let synth = QASynth()
+        synth.prepareDelay = .milliseconds(250)
+        let (engine, rec, _) = make(synth, idle: .milliseconds(60))
+        say(engine)
+        #expect(await waitUntil { synth.count("prepare-begin") == 1 })
+        engine.pause()
+        #expect(await waitUntil { synth.count("prepare-end") >= 1 })
+        await sleep(400)
+        #expect(rec.words.isEmpty)
+        #expect(synth.loaded == false, "models stay resident while paused after the delay already expired; events \(synth.events)")
+        #expect(overlapViolations(synth.events).isEmpty)
+        engine.resume()
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(rec.words == allWords, "\(rec.words)")
+        #expect(rec.failures.isEmpty)
+        #expect(synth.count("synth-NOT-LOADED") == 0)
+        #expect(synth.count("synth-LOST-MODELS") == 0)
     }
 
     @Test func pauseWithNothingSpeakingNeverArmsARelease() async {
