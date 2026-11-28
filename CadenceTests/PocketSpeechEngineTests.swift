@@ -663,3 +663,56 @@ extension PocketSpeechEngineTests {
         #expect(rec.words.map(\.tokenIndex) == [0, 1])
     }
 }
+
+private final class RecordingAligner: WordAligning, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _received: [[Float]] = []
+    var received: [[Float]] { lock.withLock { _received } }
+    private func store(_ samples: [Float]) { lock.withLock { _received.append(samples) } }
+    func recognize(samples: [Float], sampleRate: Double) async -> [RecognizedWord]? {
+        store(samples)
+        return nil
+    }
+}
+
+extension PocketSpeechEngineTests {
+    @Test func afterTrimmingASentenceStillEndsWithTheSixtyMillisecondTailPlusTheFullSentencePause() async {
+        let text = "Chapter thirty two. Four five six."
+        let synth = StubSynth(.strayPadded), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.speak(text: text, tokens: Tokenizer.tokenize(text), from: 0, rate: 1.0, gender: .female)
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(out.buffers.count == 2)
+        let first = out.buffers[0]
+        let lastLoud = first.lastIndex { abs($0) > 0.001 } ?? -1
+        let trailing = first.count - 1 - lastLoud
+        #expect(trailing >= Int(0.60 * 24_000) && trailing <= Int(0.62 * 24_000))
+    }
+
+    @Test func theRecognizerHearsTheTrimmedAudioSoWordTimesLineUpWithWhatIsPlayed() async {
+        let text = "Chapter thirty two. Four five six."
+        let synth = StubSynth(.strayPadded), out = StubOutput(), aligner = RecordingAligner()
+        let (engine, rec) = makeEngine(synth, aligner: aligner, output: out)
+        engine.speak(text: text, tokens: Tokenizer.tokenize(text), from: 0, rate: 1.0, gender: .female)
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(out.buffers.count == 2)
+        #expect(aligner.received.count == 2)
+        for (heard, played) in zip(aligner.received, out.buffers) {
+            #expect(heard.count + 13_200 == played.count)
+            #expect(Array(played.prefix(heard.count)) == heard)
+            let firstLoud = heard.firstIndex { abs($0) > 0.05 } ?? -1
+            #expect(firstLoud >= 400 && firstLoud <= 1_200)
+        }
+    }
+
+    @Test func aSilentGapBetweenRealWordsUnderTheStrayGapNeverShiftsWordOrder() async {
+        let text = "Yes, sir."
+        let synth = StubSynth(.pauseInside), out = StubOutput(), aligner = RecordingAligner()
+        let (engine, rec) = makeEngine(synth, aligner: aligner, output: out)
+        engine.speak(text: text, tokens: Tokenizer.tokenize(text), from: 0, rate: 1.0, gender: .female)
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(rec.words.map(\.tokenIndex) == [0, 1])
+        #expect(aligner.received.count == 1)
+        #expect(aligner.received[0].count >= 17_500 && aligner.received[0].count <= 18_000)
+    }
+}
