@@ -238,7 +238,7 @@ final class AVAudioEngineHDOutput: HDAudioOutput {
         // Underrun: everything queued has already played, so the player has been
         // idling while its clock ran on. Re-anchor so source frame `enqueuedFrames`
         // corresponds to "now".
-        if playing, !paused, let t = backend.playerFrames, t - timelineOffset >= enqueuedFrames {
+        if playing, let t = backend.playerFrames, t - timelineOffset >= enqueuedFrames {
             timelineOffset = t - enqueuedFrames
         }
         backend.schedule(samples)

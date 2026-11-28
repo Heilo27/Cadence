@@ -21,3 +21,7 @@ The book remembers one place, and it is wherever the reader last was: the word b
 - AC3: The place is in its own chapter. A place in a later chapter reopens on that chapter, at that word; changing chapter opens the new chapter at its start.
 - AC4: There is one stored place. Narration and reading by sight share it, so there is no separate "scroll position" that can disagree with where Play would start. While narration is playing, the spoken word owns the place and scrolling does not change it.
 - AC5: A tap never changes the place: showing the bars, hiding them (on text or off it), or a paused narration waiting to resume, is left as it was. Only a touch-and-hold on a paragraph (or VoiceOver's "Read from here") moves the place, RDR-1 AC3.
+
+## RDR-3 Opening books
+A book file is untrusted input; opening one must never be able to take the app down.
+- AC1: A single file inside a book is read at most 128 MB after decompression. A file that decompresses past that, or that declares a size above it, is treated as missing: the book opens or fails to open as it would with any unreadable file, and the app is not terminated. The cap applies whatever size the book's own headers claim, and a file within the cap is always read in full, never cut short.

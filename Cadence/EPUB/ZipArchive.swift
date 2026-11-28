@@ -16,19 +16,23 @@ struct ZipArchive {
         let localHeaderOffset: Int
     }
 
+    static let defaultMaxEntryBytes = 128 * 1024 * 1024
+
     private let data: Data
+    private let maxEntryBytes: Int
     let entries: [Entry]
     private let entryByPath: [String: Entry]
     /// Lowercased path -> first entry in archive order, for `dataIgnoringCase(for:)`.
     private let entryByLowercasedPath: [String: Entry]
 
-    init?(url: URL) {
+    init?(url: URL, maxEntryBytes: Int = ZipArchive.defaultMaxEntryBytes) {
         guard let data = try? Data(contentsOf: url) else { return nil }
-        self.init(data: data)
+        self.init(data: data, maxEntryBytes: maxEntryBytes)
     }
 
-    init?(data: Data) {
+    init?(data: Data, maxEntryBytes: Int = ZipArchive.defaultMaxEntryBytes) {
         self.data = data
+        self.maxEntryBytes = maxEntryBytes
         guard let eocd = ZipArchive.findEOCD(in: data) else { return nil }
         var parsed: [Entry] = []
         var offset = eocd.centralDirectoryOffset
@@ -96,27 +100,52 @@ struct ZipArchive {
         case 0: // stored
             return raw
         case 8: // deflate
-            return ZipArchive.inflate(raw, expectedSize: entry.uncompressedSize)
+            guard entry.uncompressedSize <= maxEntryBytes else { return nil }
+            return ZipArchive.inflate(raw, maxBytes: maxEntryBytes)
         default:
             return nil
         }
     }
 
-    /// Raw DEFLATE inflation via the Compression framework.
-    private static func inflate(_ input: Data, expectedSize: Int) -> Data? {
+    private static func inflate(_ input: Data, maxBytes: Int) -> Data? {
         guard !input.isEmpty else { return Data() }
-        let capacity = max(expectedSize, input.count * 4, 4096)
+        let chunkSize = 64 * 1024
+        let scratch = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
+        defer { scratch.deallocate() }
+        let streamPtr = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
+        defer { streamPtr.deallocate() }
+        guard compression_stream_init(streamPtr, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
+            return nil
+        }
+        defer { compression_stream_destroy(streamPtr) }
+
         return input.withUnsafeBytes { (src: UnsafeRawBufferPointer) -> Data? in
             guard let srcBase = src.bindMemory(to: UInt8.self).baseAddress else { return nil }
-            let dst = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
-            defer { dst.deallocate() }
-            let written = compression_decode_buffer(
-                dst, capacity,
-                srcBase, input.count,
-                nil, COMPRESSION_ZLIB
-            )
-            guard written > 0 else { return nil }
-            return Data(bytes: dst, count: written)
+            streamPtr.pointee.src_ptr = srcBase
+            streamPtr.pointee.src_size = input.count
+            streamPtr.pointee.dst_ptr = scratch
+            streamPtr.pointee.dst_size = chunkSize
+
+            var output = Data()
+            while true {
+                let status = compression_stream_process(streamPtr, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+                let produced = chunkSize - streamPtr.pointee.dst_size
+                if produced > 0 {
+                    guard output.count + produced <= maxBytes else { return nil }
+                    output.append(scratch, count: produced)
+                    streamPtr.pointee.dst_ptr = scratch
+                    streamPtr.pointee.dst_size = chunkSize
+                }
+                switch status {
+                case COMPRESSION_STATUS_END:
+                    return output.isEmpty ? nil : output
+                case COMPRESSION_STATUS_OK:
+                    if produced == 0 { return nil }
+                    continue
+                default:
+                    return nil
+                }
+            }
         }
     }
 

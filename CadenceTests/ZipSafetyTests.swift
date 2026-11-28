@@ -40,4 +40,34 @@ struct ZipSafetyTests {
         _ = ZipArchive(data: full)
         #expect(Bool(true))   // reaching here without a trap is the assertion
     }
+
+    private static func patterned(_ count: Int) -> Data {
+        Data((0..<count).map { UInt8(truncatingIfNeeded: ($0 * 7) % 251) })
+    }
+
+    @Test func aDeflatedEntryThatInflatesPastTheCapIsRefused() throws {
+        let bomb = Data(repeating: 0, count: 4 * 1024 * 1024)
+        let zip = EPUBFixture.deflatedZip(name: "bomb.xhtml", body: bomb, declaredSize: 100)
+        let archive = try #require(ZipArchive(data: zip, maxEntryBytes: 256 * 1024))
+        #expect(archive.data(for: "bomb.xhtml") == nil)
+    }
+
+    @Test func aDeclaredSizeAboveTheCapIsRefusedWhateverTheEntryHolds() throws {
+        let zip = EPUBFixture.deflatedZip(name: "huge.xhtml", body: Self.patterned(1_000), declaredSize: 512 * 1024 * 1024)
+        let archive = try #require(ZipArchive(data: zip, maxEntryBytes: 1024 * 1024))
+        #expect(archive.data(for: "huge.xhtml") == nil)
+    }
+
+    @Test func aDeflatedEntryWithinTheCapInflatesInFull() throws {
+        let body = Self.patterned(300_000)
+        let archive = try #require(ZipArchive(data: EPUBFixture.deflatedZip(name: "ok.xhtml", body: body), maxEntryBytes: 1024 * 1024))
+        #expect(archive.data(for: "ok.xhtml") == body)
+    }
+
+    @Test func aHeaderThatUnderstatesTheSizeDoesNotTruncateTheEntry() throws {
+        let body = Self.patterned(300_000)
+        let zip = EPUBFixture.deflatedZip(name: "lie.xhtml", body: body, declaredSize: 10)
+        let archive = try #require(ZipArchive(data: zip, maxEntryBytes: 1024 * 1024))
+        #expect(archive.data(for: "lie.xhtml") == body)
+    }
 }
