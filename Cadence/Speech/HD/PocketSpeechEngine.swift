@@ -200,14 +200,14 @@ final class PocketSpeechEngine: SpeechEngine {
                 await pendingRelease?.value
                 try Task.checkCancellation()
                 try await withFirstResult(timeout: timeout) { try await synth.prepare() }
-                guard let self, self.warmTask != nil else { return }
+                guard let self, !Task.isCancelled else { return }
                 self.isWarm = true
                 self.warmTask = nil
                 NarrationTrace.shared.record("hd warm-up done")
             } catch is CancellationError {
-                self?.warmTask = nil
+                return
             } catch {
-                guard let self, self.warmTask != nil else { return }
+                guard let self, !Task.isCancelled else { return }
                 self.warmTask = nil
                 Log.speech.error("HD.warmUp failed: \(error.localizedDescription, privacy: .public)")
                 NarrationTrace.shared.record("hd warm-up fail: \(error)")
