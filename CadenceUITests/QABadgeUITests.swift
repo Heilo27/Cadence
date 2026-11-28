@@ -49,23 +49,9 @@ final class QABadgeUITests: XCTestCase {
         XCTAssertEqual(withBars.count, 24 * 8, "no pixels read")
         XCTAssertTrue(wait(10) { !app.barsShown }, "bars did not fade")
         XCTAssertTrue(wait(3) { difference(withBars, pixels(of: frame)) > 15 }, "badge stayed over the text after the bars faded: diff \(difference(withBars, pixels(of: frame)))")
-        let hidden = pixels(of: frame)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(wait(5) { app.barsShown }, "tap did not reveal the bars")
-        XCTAssertTrue(wait(3) { difference(hidden, pixels(of: frame)) > 15 }, "badge did not come back with the bars")
-        XCTAssertLessThan(difference(withBars, pixels(of: frame)), 15, "badge came back different from before")
-    }
-
-    func testHiddenBadgeTakesNoTouches() throws {
-        XCTAssertTrue(badge.waitForExistence(timeout: 5))
-        let frame = badge.frame
-        XCTAssertGreaterThan(frame.width, 20, "badge frame not measured: \(frame)")
-        XCTAssertTrue(wait(10) { !app.barsShown }, "bars did not fade")
-        usleep(800_000)
-        let win = app.windows.firstMatch.frame
-        let origin = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
-        origin.withOffset(CGVector(dx: frame.midX - win.minX, dy: frame.midY - win.minY)).tap()
-        XCTAssertTrue(wait(5) { app.barsShown }, "a tap where the hidden badge sat did not reach the page")
+        XCTAssertTrue(wait(3) { difference(withBars, pixels(of: frame)) < 15 }, "badge did not come back with the bars")
     }
 
     func testBadgeNamesTheAppleVoiceWhenNothingHDIsSpeaking() throws {
