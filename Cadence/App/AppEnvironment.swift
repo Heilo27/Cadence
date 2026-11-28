@@ -14,7 +14,7 @@ enum AppEnvironment {
 
     /// Pure form of the check, so it can be tested without a real environment.
     static func isRunningTests(environment: [String: String]) -> Bool {
-        isUnitTestHost(environment: environment)
+        isUnitTestHost(environment: environment) || isUITestLaunch(environment: environment)
     }
 
     static func isUnitTestHost(environment: [String: String]) -> Bool {

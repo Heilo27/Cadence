@@ -302,7 +302,7 @@ final class ProsodyPassCoordinator {
     var isAvailable: Bool {
         guard !modelFaulted else { return false }
         if let availability { return availability() }
-        return !AppEnvironment.isRunningTests && ProsodyBaker.isModelAvailable
+        return !AppEnvironment.isUnitTestHost(environment: ProcessInfo.processInfo.environment) && ProsodyBaker.isModelAvailable
     }
 
     /// Probes the model again (the app calls this each time it returns to the foreground) and

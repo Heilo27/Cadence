@@ -12,7 +12,7 @@ enum SampleBookSeeder {
     static func seedIfNeeded(importer: BookImporter, context: ModelContext) async {
         #if DEBUG
         // The test host must not import books: they feed the background prosody pass.
-        guard !AppEnvironment.isRunningTests else { return }
+        guard !AppEnvironment.isUnitTestHost(environment: ProcessInfo.processInfo.environment) else { return }
         // A read-only stand-in library cannot take books; try again once the real one is open.
         guard !importer.access.isReadOnly else { return }
         guard !UserDefaults.standard.bool(forKey: seededKey) else { return }
