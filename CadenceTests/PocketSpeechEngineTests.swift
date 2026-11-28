@@ -120,7 +120,11 @@ private final class StubOutput: HDAudioOutput {
     var prepareErrorQueue: [Error] = []
     private(set) var prepareAttempts = 0
 
+    /// How many times the engine has polled the played-frame counter (TASK-032: none while paused).
+    private(set) var playedReads = 0
+
     var playedFrames: Int {
+        playedReads += 1
         if autoAdvance { played = min(played + step, enqueued) }
         return played
     }
@@ -271,6 +275,30 @@ struct PocketSpeechEngineTests {
         #expect(out.pauseCount == 1)
         #expect(out.resumeCount == 1)
         engine.stop()
+    }
+
+    @Test func pausedEngineDoesNotPollAndResumesWithoutFalseStall() async {
+        // Six sentences, nothing playing: the producer fills its look-ahead and parks, the display
+        // task has nothing to show. Paused, neither may keep waking (battery), and a pause longer
+        // than the stall limit must not read as a stalled player on resume.
+        let long = "One two. Three four. Five six. Seven eight. Nine ten. Eleven twelve."
+        let synth = StubSynth(), out = StubOutput()
+        out.autoAdvance = false
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.speak(text: long, tokens: Tokenizer.tokenize(long), from: 0, rate: 1, gender: .female)
+        #expect(await waitUntil { rec.began == 1 && synth.texts.count >= 3 })
+        engine.pause()
+        try? await Task.sleep(for: .milliseconds(50))       // let in-flight ticks drain
+        let before = out.playedReads
+        try? await Task.sleep(for: .milliseconds(600))       // twice the 0.3 s stall limit
+        let polledWhilePaused = out.playedReads - before
+        print("PAUSED-POLLS reads_in_600ms=\(polledWhilePaused)")
+        #expect(polledWhilePaused <= 2, "polled \(polledWhilePaused) times while paused")
+        #expect(rec.failures.isEmpty)
+        engine.resume()
+        out.autoAdvance = true
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(rec.failures.isEmpty, "\(rec.failures)")
     }
 
     // MARK: failure contract
