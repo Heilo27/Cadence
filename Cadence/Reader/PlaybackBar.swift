@@ -13,6 +13,7 @@ struct PlaybackBar: View {
 
     /// Speeds offered here and for the Library Settings default (one list).
     static let speedChoices: [Double] = SpeechTuning.speedSteps
+    static let minimumTouchTarget: CGFloat = 44
     private var rates: [Double] { Self.speedChoices }
 
     var body: some View {
@@ -41,14 +42,15 @@ struct PlaybackBar: View {
                 .transition(.opacity)
             }
 
-            HStack(spacing: 28) {
+            HStack(spacing: 20) {
                 controlButton("backward.end.fill", label: "Previous chapter") {
                     session.previousChapter()
                 }
 
                 Button { showSpeed = true } label: {
                     Text(speedLabel).font(.subheadline.weight(.semibold).monospacedDigit())
-                        .frame(width: 46)
+                        .frame(width: 46, height: Self.minimumTouchTarget)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Reading speed, \(speedLabel)")
 
@@ -78,7 +80,8 @@ struct PlaybackBar: View {
                 // open, and the bars must not fade behind an open choice.
                 Button { showVoice = true } label: {
                     Image(systemName: "waveform").font(.title3)
-                        .frame(width: 40)
+                        .frame(width: Self.minimumTouchTarget, height: Self.minimumTouchTarget)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Voice: \(session.voiceGender.displayName)")
 
@@ -136,7 +139,11 @@ struct PlaybackBar: View {
 
     private func controlButton(_ system: String, label: String,
                                action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: system).font(.title2) }
-            .accessibilityLabel(label)
+        Button(action: action) {
+            Image(systemName: system).font(.title2)
+                .frame(width: Self.minimumTouchTarget, height: Self.minimumTouchTarget)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(label)
     }
 }
