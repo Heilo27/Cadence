@@ -19,8 +19,7 @@ final class QABadgeUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app = XCUIApplication()
-        app.launch()
+        app = XCUIApplication.launchedForUITest()
         let cover = app.scrollViews.firstMatch.images.firstMatch
         XCTAssertTrue(cover.waitForExistence(timeout: 120), "no cover in library\n\(app.debugDescription)")
         cover.tap()

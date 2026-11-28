@@ -14,8 +14,7 @@ final class TapAndHoldUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         executionTimeAllowance = 600
-        app = XCUIApplication()
-        app.launch()
+        app = XCUIApplication.launchedForUITest()
     }
 
     // MARK: helpers

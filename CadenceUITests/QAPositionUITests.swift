@@ -9,8 +9,7 @@ final class QAPositionUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app = XCUIApplication()
-        app.launch()
+        app = XCUIApplication.launchedForUITest()
     }
 
     // MARK: helpers

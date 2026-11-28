@@ -35,7 +35,7 @@ struct CadenceApp: App {
         _ = Self.hdBackgroundMarker
         // HD Voice is the default engine: fetch the model in the background (Wi-Fi only unless
         // the user allowed cellular). Never in tests: they must not touch the network.
-        if !AppEnvironment.isRunningTests { HDVoiceAutoDownloader.shared.start() }
+        HDVoiceAutoDownloader.shared.startAtAppLaunch()
         let schema = Schema([Book.self, ReadingProgress.self, Bookmark.self])
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
         // A store that won't open is moved aside (never deleted) and a fresh one is opened.

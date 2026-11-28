@@ -9,8 +9,7 @@ final class ReaderPositionUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app = XCUIApplication()
-        app.launch()
+        app = XCUIApplication.launchedForUITest()
     }
 
     private func openFirstBook(settle: Bool = true) throws {

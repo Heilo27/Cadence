@@ -10,8 +10,7 @@ final class QATask019ReverifyUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         executionTimeAllowance = 600
-        app = XCUIApplication()
-        app.launch()
+        app = XCUIApplication.launchedForUITest()
     }
 
     // MARK: helpers (self-contained; the first-pass helpers are private to their class)
