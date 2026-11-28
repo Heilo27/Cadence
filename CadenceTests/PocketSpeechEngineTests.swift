@@ -19,10 +19,7 @@ private enum Behavior {
     /// The first sentence is delivered promptly, then every later request takes far longer than any
     /// stall limit but returns before `synthTimeout`: the listener hears a gap, not a hung call.
     case slowAfterFirst
-    /// What the model does with a short padded sentence: a stray syllable before the words, the words,
-    /// then a stray burst after its end-of-speech frames, each separated by near silence.
     case strayPadded
-    /// A legitimate pause inside a short sentence ("Yes, sir."): two bursts around a 0.2 s gap.
     case pauseInside
 }
 
@@ -600,7 +597,6 @@ extension PocketSpeechEngineTests {
     }
 }
 
-// TASK-050: HD narration never plays the model's stray syllable before a short sentence, and sentence seams do not click.
 extension PocketSpeechEngineTests {
     private static func audibleRuns(_ buffer: [Float], rate: Double) -> Int {
         let window = Int(0.01 * rate)
@@ -621,7 +617,6 @@ extension PocketSpeechEngineTests {
         return runs
     }
 
-    /// Red if: a short heading sentence is planned with the model's padding burst (or its trailing burst) still in the audio.
     @Test func aStrayBurstAroundAShortSentenceNeverReachesTheSpeakersAndTheHighlightStaysInOrder() async {
         let text = "Chapter thirty two. Four five six."
         let synth = StubSynth(.strayPadded), out = StubOutput()
@@ -636,7 +631,6 @@ extension PocketSpeechEngineTests {
         #expect(rec.failures.isEmpty)
     }
 
-    /// Red if: a sentence buffer starts or ends on a non-zero sample, which clicks against the silence around it.
     @Test func everySentenceBufferStartsAndEndsOnASilentSample() async {
         let synth = StubSynth(), out = StubOutput()
         let (engine, rec) = makeEngine(synth, output: out)
@@ -651,7 +645,6 @@ extension PocketSpeechEngineTests {
         }
     }
 
-    /// Red if: the stray-burst rule eats a real pause, so "Yes," or "sir." is cut out of a short sentence.
     @Test func aRealPauseInsideAShortSentenceIsKept() async {
         let text = "Yes, sir."
         let synth = StubSynth(.pauseInside), out = StubOutput()
