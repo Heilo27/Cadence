@@ -1,7 +1,7 @@
 # Task Board — Epic on feature/natural-voice
 
 **Epic:** Epic on feature/natural-voice
-**Last Updated:** 2026-11-14
+**Last Updated:** 2026-11-28
 
 ---
 
@@ -68,6 +68,7 @@
 | TASK-046 | Narration hot-path quick wins: scroll, saves, time-pitch bypass, prosody flush, main-actor parse | — | 2026-11-14 |
 | TASK-047 | Stability: zip inflate size cap, HD underrun re-anchor while paused, releaseModels/shutdown race | — | 2026-11-14 |
 | TASK-048 | Test suite hygiene: real-book tests depend on Playwrite files outside the repo and exceed the 60 s limit; reconcile test count | — | 2026-11-14 |
+| TASK-049 | Headphone button pauses reading but never resumes it | — | 2026-11-28 |
 
 ---
 
@@ -95,6 +96,7 @@
 | TASK-039 | HD voice: resume after an interruption with no 'ended' notification plays nothing, stalls, falls back | 2026-11-13 | — |
 | TASK-040 | HD voice ignores pronunciation corrections | 2026-11-13 | — |
 | TASK-041 | Speed steps 0.7–1.5x in 0.1 increments, max 1.5x | 2026-11-13 | — |
+| TASK-050 | Narration intermittently stutters or repeats words | 2026-11-28 | — |
 
 ---
 
@@ -105,9 +107,9 @@
 | Blocked | 1 |
 | In Progress | 0 |
 | Ready for Review | 5 |
-| Ready | 21 |
-| Done | 20 |
-| **Total** | **48** |
+| Ready | 22 |
+| Done | 21 |
+| **Total** | **50** |
 
 ---
 
