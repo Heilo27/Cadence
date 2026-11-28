@@ -19,6 +19,8 @@ private enum Behavior {
     /// The first sentence is delivered promptly, then every later request takes far longer than any
     /// stall limit but returns before `synthTimeout`: the listener hears a gap, not a hung call.
     case slowAfterFirst
+    case strayPadded
+    case pauseInside
 }
 
 private final class StubSynth: PocketSynthesizing, @unchecked Sendable {
@@ -59,6 +61,18 @@ private final class StubSynth: PocketSynthesizing, @unchecked Sendable {
         switch behavior {
         case .good, .slowAfterFirst:
             return (0..<n).map { i in i == 0 ? 0.5 : Float(sin(Double(i) * 0.05)) * 0.5 }
+        case .strayPadded:
+            func burst(_ seconds: Double) -> [Float] {
+                (0..<Int(seconds * sampleRate)).map { i in i == 0 ? 0.4 : Float(sin(Double(i) * 0.31)) * 0.3 }
+            }
+            func quiet(_ seconds: Double) -> [Float] { [Float](repeating: 0, count: Int(seconds * sampleRate)) }
+            let speech = (0..<n).map { i in Float(sin(Double(i) * 0.05)) * 0.5 }
+            return burst(0.2) + quiet(0.25) + speech + quiet(0.24) + burst(0.15)
+        case .pauseInside:
+            func burst(_ seconds: Double) -> [Float] {
+                (0..<Int(seconds * sampleRate)).map { i in Float(sin(Double(i) * 0.05)) * 0.5 }
+            }
+            return burst(0.25) + [Float](repeating: 0, count: Int(0.2 * sampleRate)) + burst(0.3)
         case .throwing: throw Boom()
         case .nan:
             var a = [Float](repeating: 0.5, count: n); a[n / 2] = .nan; return a
@@ -95,6 +109,7 @@ private final class StubOutput: HDAudioOutput {
     var step = 1_200
     private var enqueued = 0
     private var played = 0
+    private(set) var buffers: [[Float]] = []
     private(set) var stopCount = 0
     private(set) var pauseCount = 0
     private(set) var resumeCount = 0
@@ -115,7 +130,7 @@ private final class StubOutput: HDAudioOutput {
         if let prepareError { throw prepareError }
         preparedRates.append(sampleRate)
     }
-    func enqueue(_ samples: [Float]) { enqueued += samples.count }
+    func enqueue(_ samples: [Float]) { enqueued += samples.count; buffers.append(samples) }
     func setPlaybackRate(_ rate: Double) { playbackRates.append(rate) }
     func pause() { pauseCount += 1 }
     func resume() { resumeCount += 1 }
@@ -579,5 +594,118 @@ extension PocketSpeechEngineTests {
         #expect(synth.texts == ["her my oh nee waved.", "It was fine."])
         #expect(rec.words.map(\.tokenIndex) == Array(0..<5))
         #expect(rec.failures.isEmpty)
+    }
+}
+
+extension PocketSpeechEngineTests {
+    private static func audibleRuns(_ buffer: [Float], rate: Double) -> Int {
+        let window = Int(0.01 * rate)
+        var runs = 0
+        var quietWindows = Int.max
+        var index = 0
+        while index < buffer.count {
+            let end = min(buffer.count, index + window)
+            let peak = buffer[index..<end].reduce(Float(0)) { max($0, abs($1)) }
+            if peak > 0.05 {
+                if quietWindows >= 10 { runs += 1 }
+                quietWindows = 0
+            } else if quietWindows != Int.max {
+                quietWindows += 1
+            }
+            index = end
+        }
+        return runs
+    }
+
+    @Test func aStrayBurstAroundAShortSentenceNeverReachesTheSpeakersAndTheHighlightStaysInOrder() async {
+        let text = "Chapter thirty two. Four five six."
+        let synth = StubSynth(.strayPadded), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.speak(text: text, tokens: Tokenizer.tokenize(text), from: 0, rate: 1.0, gender: .female)
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(out.buffers.count == 2)
+        for buffer in out.buffers {
+            #expect(Self.audibleRuns(buffer, rate: 24_000) == 1)
+        }
+        #expect(rec.words.map(\.tokenIndex) == Array(0..<6))
+        #expect(rec.failures.isEmpty)
+    }
+
+    @Test func everySentenceBufferStartsAndEndsOnASilentSample() async {
+        let synth = StubSynth(), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1.0, gender: .female)
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(out.buffers.count == 2)
+        for buffer in out.buffers {
+            #expect(abs(buffer[0]) < 0.01)
+            let lastSound = buffer.lastIndex { $0 != 0 }
+            #expect(lastSound != nil)
+            if let lastSound { #expect(abs(buffer[lastSound]) < 0.01) }
+        }
+    }
+
+    @Test func aRealPauseInsideAShortSentenceIsKept() async {
+        let text = "Yes, sir."
+        let synth = StubSynth(.pauseInside), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.speak(text: text, tokens: Tokenizer.tokenize(text), from: 0, rate: 1.0, gender: .female)
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(out.buffers.count == 1)
+        #expect(Self.audibleRuns(out.buffers[0], rate: 24_000) == 2)
+        #expect(rec.words.map(\.tokenIndex) == [0, 1])
+    }
+}
+
+private final class RecordingAligner: WordAligning, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _received: [[Float]] = []
+    var received: [[Float]] { lock.withLock { _received } }
+    private func store(_ samples: [Float]) { lock.withLock { _received.append(samples) } }
+    func recognize(samples: [Float], sampleRate: Double) async -> [RecognizedWord]? {
+        store(samples)
+        return nil
+    }
+}
+
+extension PocketSpeechEngineTests {
+    @Test func afterTrimmingASentenceStillEndsWithTheSixtyMillisecondTailPlusTheFullSentencePause() async {
+        let text = "Chapter thirty two. Four five six."
+        let synth = StubSynth(.strayPadded), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.speak(text: text, tokens: Tokenizer.tokenize(text), from: 0, rate: 1.0, gender: .female)
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(out.buffers.count == 2)
+        let first = out.buffers[0]
+        let lastLoud = first.lastIndex { abs($0) > 0.001 } ?? -1
+        let trailing = first.count - 1 - lastLoud
+        #expect(trailing >= Int(0.60 * 24_000) && trailing <= Int(0.62 * 24_000))
+    }
+
+    @Test func theRecognizerHearsTheTrimmedAudioSoWordTimesLineUpWithWhatIsPlayed() async {
+        let text = "Chapter thirty two. Four five six."
+        let synth = StubSynth(.strayPadded), out = StubOutput(), aligner = RecordingAligner()
+        let (engine, rec) = makeEngine(synth, aligner: aligner, output: out)
+        engine.speak(text: text, tokens: Tokenizer.tokenize(text), from: 0, rate: 1.0, gender: .female)
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(out.buffers.count == 2)
+        #expect(aligner.received.count == 2)
+        for (heard, played) in zip(aligner.received, out.buffers) {
+            #expect(heard.count + 13_200 == played.count)
+            #expect(Array(played.prefix(heard.count)) == heard)
+            let firstLoud = heard.firstIndex { abs($0) > 0.05 } ?? -1
+            #expect(firstLoud >= 400 && firstLoud <= 1_200)
+        }
+    }
+
+    @Test func aSilentGapBetweenRealWordsUnderTheStrayGapNeverShiftsWordOrder() async {
+        let text = "Yes, sir."
+        let synth = StubSynth(.pauseInside), out = StubOutput(), aligner = RecordingAligner()
+        let (engine, rec) = makeEngine(synth, aligner: aligner, output: out)
+        engine.speak(text: text, tokens: Tokenizer.tokenize(text), from: 0, rate: 1.0, gender: .female)
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(rec.words.map(\.tokenIndex) == [0, 1])
+        #expect(aligner.received.count == 1)
+        #expect(aligner.received[0].count >= 17_500 && aligner.received[0].count <= 18_000)
     }
 }

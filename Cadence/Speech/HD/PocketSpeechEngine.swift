@@ -298,7 +298,8 @@ final class PocketSpeechEngine: SpeechEngine {
             let raw = try await withFirstResult(timeout: config.synthTimeout) {
                 try await synth.synthesize(text: chunk, voice: voice)
             }
-            let valid = try HDAudioValidator.validate(samples: raw, sampleRate: sr, text: chunk)
+            let valid = HDAudioEdges.clean(try HDAudioValidator.validate(samples: raw, sampleRate: sr, text: chunk),
+                                           sampleRate: sr, text: chunk)
             if i > 0 { audio.append(contentsOf: Self.silence(config.chunkGap, rate: sr)) }
             audio.append(contentsOf: valid)
         }
