@@ -754,3 +754,20 @@ final class ReadingSession {
                                  wordCount: currentChapter?.words.count ?? 0)
     }
 }
+
+#if DEBUG
+extension ReadingSession {
+    var remoteDiagState: String {
+        let engineKind: String
+        let keepAlive: String
+        if let apple = currentEngine as? AppleSpeechEngine {
+            engineKind = "apple"
+            keepAlive = "wanted=\(apple.keepAlive.isWanted) running=\(apple.keepAlive.diagnosticsBackendRunning)"
+        } else {
+            engineKind = "hd"
+            keepAlive = "n/a"
+        }
+        return "session isPlaying=\(isPlaying) isPaused=\(isPaused) phase=\(playbackPhase) engine=\(engineKind) keepAlive[\(keepAlive)] word=\(highlightedTokenIndex)"
+    }
+}
+#endif
