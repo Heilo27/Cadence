@@ -136,6 +136,16 @@ struct QAWave015Tests {
         #expect(!m.visible)
     }
 
+    @Test func theTapThatCaughtAFlingIsIgnoredOnceAndTheNextTapBeforeAnyScrollReportIsOrdinary() {
+        let m = openedBars()
+        m.scrollPhaseChanged(from: .interacting, to: .decelerating, now: at(300))
+        m.scrollPhaseChanged(from: .decelerating, to: .tracking, now: at(800))
+        #expect(m.tap(now: at(805)) == .ignored)
+        #expect(m.visible)
+        #expect(m.tap(now: at(2000)) == .hid)
+        #expect(!m.visible)
+    }
+
     @Test func aCaughtFlingLiftedWithoutATapLeavesTheLaterTapOrdinary() {
         let m = openedBars()
         m.scrollPhaseChanged(from: .interacting, to: .decelerating, now: at(300))
