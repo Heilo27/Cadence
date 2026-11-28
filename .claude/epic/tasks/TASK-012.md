@@ -1,11 +1,11 @@
 # TASK-012: Speak honorifics as words (Mr. pause on device), Messrs split, suffix-aware lexicon
 
-**Status:** In Progress
+**Status:** Done
 **Priority:** High
 **Assignee:** obrien
 **Notes:** 
 **Created:** 2026-11-03T16:28:56.960Z
-**Updated:** 2026-11-03T16:29:23.963Z
+**Updated:** 2026-11-03T22:07:16.842Z
 
 ---
 
