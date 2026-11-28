@@ -31,6 +31,9 @@ private final class StubSynth: PocketSynthesizing, @unchecked Sendable {
     /// How long `.slowAfterFirst` makes every request after the first take.
     var slowDelay: Duration = .seconds(5)
     var shutdownDelay: Duration = .zero
+    private var _loaded = false
+    private var isLoaded: Bool { lock.lock(); defer { lock.unlock() }; return _loaded }
+    private func setLoaded(_ value: Bool) { lock.lock(); _loaded = value; lock.unlock() }
     private var _events: [String] = []
     var events: [String] { lock.lock(); defer { lock.unlock() }; return _events }
     private func log(_ event: String) { lock.lock(); _events.append(event); lock.unlock() }
@@ -54,9 +57,11 @@ private final class StubSynth: PocketSynthesizing, @unchecked Sendable {
         case .hang: try await Task.sleep(for: .seconds(60))
         default: break
         }
+        setLoaded(true)
     }
 
     func synthesize(text: String, voice: String) async throws -> [Float] {
+        guard isLoaded else { throw Boom() }
         record(text: text, voice: voice)
         if case .slowAfterFirst = behavior, texts.count > 1 { try await Task.sleep(for: slowDelay) }
         let words = max(1, text.split(whereSeparator: \.isWhitespace).count)
@@ -77,6 +82,7 @@ private final class StubSynth: PocketSynthesizing, @unchecked Sendable {
 
     func shutdown() async {
         log("shutdown-begin")
+        setLoaded(false)
         if shutdownDelay > .zero { try? await Task.sleep(for: shutdownDelay) }
         log("shutdown-end")
     }
@@ -104,6 +110,7 @@ private final class StubOutput: HDAudioOutput {
     var step = 1_200
     private var enqueued = 0
     private var played = 0
+    private var paused = false
     private(set) var stopCount = 0
     private(set) var pauseCount = 0
     private(set) var resumeCount = 0
@@ -115,7 +122,7 @@ private final class StubOutput: HDAudioOutput {
     private(set) var prepareAttempts = 0
 
     var playedFrames: Int {
-        if autoAdvance { played = min(played + step, enqueued) }
+        if autoAdvance, !paused { played = min(played + step, enqueued) }
         return played
     }
     func prepare(sampleRate: Double) throws {
@@ -126,9 +133,9 @@ private final class StubOutput: HDAudioOutput {
     }
     func enqueue(_ samples: [Float]) { enqueued += samples.count }
     func setPlaybackRate(_ rate: Double) { playbackRates.append(rate) }
-    func pause() { pauseCount += 1 }
-    func resume() { resumeCount += 1 }
-    func stop() { stopCount += 1; enqueued = 0; played = 0 }
+    func pause() { pauseCount += 1; paused = true }
+    func resume() { resumeCount += 1; paused = false }
+    func stop() { stopCount += 1; enqueued = 0; played = 0; paused = false }
     func deactivateAudioSession() {}
     var queuedFrames: Int { enqueued }
 }
@@ -614,6 +621,101 @@ extension PocketSpeechEngineTests {
         #expect(await waitUntil { rec.finished == 1 })
         #expect(synth.texts == ["her my oh nee waved.", "It was fine."])
         #expect(rec.words.map(\.tokenIndex) == Array(0..<5))
+        #expect(rec.failures.isEmpty)
+    }
+}
+
+extension PocketSpeechEngineTests {
+    private static let longChapter = "One two. Three four. Five six. Seven eight. Nine ten. Eleven twelve."
+
+    private func idleConfig(_ delay: Duration = .milliseconds(80)) -> PocketSpeechEngine.Configuration {
+        var c = fastConfig()
+        c.idleRelease = delay
+        return c
+    }
+
+    private func shutdownCount(_ synth: StubSynth) -> Int { synth.events.filter { $0 == "shutdown-end" }.count }
+
+    @Test func aLongPauseFreesTheModelsAndKeepsTheRun() async {
+        let synth = StubSynth(), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out, config: idleConfig())
+        engine.speak(text: Self.longChapter, tokens: Tokenizer.tokenize(Self.longChapter), from: 0, rate: 1.0, gender: .female)
+        let stopsBeforePause = out.stopCount
+        engine.pause()
+        #expect(await waitUntil { shutdownCount(synth) == 1 })
+        #expect(engine.isSpeaking)
+        #expect(engine.isWarm == false)
+        #expect(rec.failures.isEmpty)
+        #expect(out.stopCount == stopsBeforePause, "the idle release must not stop the output: position and queued audio stay")
+    }
+
+    @Test func resumingAfterTheIdleReleaseReloadsAndFinishesEveryWordOnce() async {
+        let synth = StubSynth(), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out, config: idleConfig())
+        let tokens = Tokenizer.tokenize(Self.longChapter)
+        engine.speak(text: Self.longChapter, tokens: tokens, from: 0, rate: 1.0, gender: .female)
+        engine.pause()
+        #expect(await waitUntil { shutdownCount(synth) == 1 })
+        engine.resume()
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(rec.failures.isEmpty)
+        #expect(rec.words.map(\.tokenIndex) == Array(0..<tokens.count))
+        #expect(synth.texts.count == 6)
+        let events = synth.events
+        let shutdownEnd = events.firstIndex(of: "shutdown-end")
+        let reload = events.lastIndex(of: "prepare")
+        #expect(shutdownEnd != nil && reload != nil && shutdownEnd! < reload!, "got \(events)")
+        #expect(engine.isWarm)
+    }
+
+    @Test func resumingBeforeTheDelayKeepsTheModelsLoaded() async {
+        let synth = StubSynth(), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out, config: idleConfig(.milliseconds(300)))
+        engine.speak(text: Self.longChapter, tokens: Tokenizer.tokenize(Self.longChapter), from: 0, rate: 1.0, gender: .female)
+        engine.pause()
+        try? await Task.sleep(for: .milliseconds(100))
+        engine.resume()
+        #expect(await waitUntil { rec.finished == 1 })
+        try? await Task.sleep(for: .milliseconds(400))
+        #expect(shutdownCount(synth) == 0)
+        #expect(synth.events.filter { $0 == "prepare" }.count == 1)
+    }
+
+    @Test func stopCancelsThePendingIdleRelease() async {
+        let synth = StubSynth(), out = StubOutput()
+        let (engine, _) = makeEngine(synth, output: out, config: idleConfig(.milliseconds(150)))
+        engine.speak(text: Self.longChapter, tokens: Tokenizer.tokenize(Self.longChapter), from: 0, rate: 1.0, gender: .female)
+        engine.pause()
+        engine.stop()
+        try? await Task.sleep(for: .milliseconds(350))
+        #expect(shutdownCount(synth) == 0)
+    }
+
+    @Test func speakCancelsThePendingIdleRelease() async {
+        let synth = StubSynth(), out = StubOutput()
+        let (engine, rec) = makeEngine(synth, output: out, config: idleConfig(.milliseconds(150)))
+        let tokens = Tokenizer.tokenize(Self.longChapter)
+        engine.speak(text: Self.longChapter, tokens: tokens, from: 0, rate: 1.0, gender: .female)
+        engine.pause()
+        engine.speak(text: Self.longChapter, tokens: tokens, from: 0, rate: 1.0, gender: .female)
+        #expect(await waitUntil { rec.finished == 1 })
+        try? await Task.sleep(for: .milliseconds(350))
+        #expect(shutdownCount(synth) == 0)
+        #expect(rec.failures.isEmpty)
+    }
+
+    @Test func theIdleReleaseWaitsForASynthesisInFlight() async {
+        let synth = StubSynth(.slowAfterFirst), out = StubOutput()
+        synth.slowDelay = .milliseconds(200)
+        var cfg = idleConfig(.milliseconds(40))
+        cfg.synthTimeout = 2
+        let (engine, rec) = makeEngine(synth, output: out, config: cfg)
+        engine.speak(text: Self.longChapter, tokens: Tokenizer.tokenize(Self.longChapter), from: 0, rate: 1.0, gender: .female)
+        #expect(await waitUntil { synth.texts.count == 2 })
+        engine.pause()
+        #expect(await waitUntil { shutdownCount(synth) == 1 })
+        engine.resume()
+        #expect(await waitUntil(timeout: 10) { rec.finished == 1 })
         #expect(rec.failures.isEmpty)
     }
 }

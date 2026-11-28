@@ -37,7 +37,10 @@ final class PocketSpeechEngine: SpeechEngine {
         var stallLimit: TimeInterval = 8
         /// How often a prepare the system refused because of an interruption is retried.
         var interruptionRetry: Duration = .seconds(1)
+        var idleRelease: Duration = PocketSpeechEngine.idleReleaseDelay
     }
+
+    nonisolated static let idleReleaseDelay: Duration = .seconds(60)
 
     // MARK: SpeechEngine
 
@@ -78,6 +81,10 @@ final class PocketSpeechEngine: SpeechEngine {
     private let notificationCenter: NotificationCenter
     private var warmTask: Task<Void, Never>?
     private var releaseTask: Task<Void, Never>?
+    private var idleTask: Task<Void, Never>?
+    private var reloadTask: Task<Void, Error>?
+    private var idleReleased = false
+    private var synthesizingRun: Int?
 
     private var runID = 0
     private var failed = false
@@ -173,11 +180,14 @@ final class PocketSpeechEngine: SpeechEngine {
         NarrationTrace.shared.record("hd pause played=\(output.playedFrames) scheduled=\(scheduledFrames)")
         isPaused = true
         output.pause()
+        armIdleRelease()
     }
 
     func resume() {
         NarrationTrace.shared.record("hd resume")
         isPaused = false
+        cancelIdleRelease()
+        if idleReleased, !producerDone { startReload(run: runID) }
         output.resume()
     }
 
@@ -221,6 +231,10 @@ final class PocketSpeechEngine: SpeechEngine {
     /// speaking): deactivating the session there would cut the other engine off.
     func releaseModels() {
         stop()
+        shutdownModels()
+    }
+
+    private func shutdownModels() {
         warmTask?.cancel()
         warmTask = nil
         isWarm = false
@@ -235,6 +249,71 @@ final class PocketSpeechEngine: SpeechEngine {
     func deactivateAudioSession() {
         releaseModels()
         output.deactivateAudioSession()
+    }
+
+    private func armIdleRelease() {
+        idleTask?.cancel()
+        guard isSpeaking else { idleTask = nil; return }
+        let run = runID
+        let delay = config.idleRelease
+        idleTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            await self?.releaseWhileIdle(run: run)
+        }
+    }
+
+    private func cancelIdleRelease() {
+        idleTask?.cancel()
+        idleTask = nil
+    }
+
+    private func releaseWhileIdle(run: Int) async {
+        while true {
+            if Task.isCancelled { return }
+            if let reload = reloadTask {
+                _ = try? await reload.value
+                if reloadTask != nil { return }
+            } else if synthesizingRun == run {
+                try? await Task.sleep(for: config.backPressurePoll)
+            } else {
+                break
+            }
+        }
+        guard !Task.isCancelled, run == runID, isSpeaking, isPaused, !idleReleased else { return }
+        NarrationTrace.shared.record("hd idle release")
+        idleReleased = true
+        shutdownModels()
+    }
+
+    private func startReload(run: Int) {
+        guard idleReleased, reloadTask == nil else { return }
+        let synth = synthesizer
+        let timeout = config.prepareTimeout
+        let pendingRelease = releaseTask
+        NarrationTrace.shared.record("hd idle reload begin")
+        reloadTask = Task { [weak self] in
+            await pendingRelease?.value
+            try Task.checkCancellation()
+            try await withFirstResult(timeout: timeout) { try await synth.prepare() }
+            guard !Task.isCancelled else { throw CancellationError() }
+            self?.modelsReloaded(run: run)
+        }
+    }
+
+    private func modelsReloaded(run: Int) {
+        guard run == runID, idleReleased else { return }
+        isWarm = true
+        idleReleased = false
+        reloadTask = nil
+        NarrationTrace.shared.record("hd idle reload done")
+    }
+
+    private func ensureModels(run: Int) async throws {
+        while idleReleased, isPaused, isCurrent(run) { try await Task.sleep(for: config.backPressurePoll) }
+        guard isCurrent(run) else { return }
+        startReload(run: run)
+        try await reloadTask?.value
     }
 
     // MARK: Producer
@@ -256,6 +335,10 @@ final class PocketSpeechEngine: SpeechEngine {
             for sentence in sentences {
                 try await waitForRoom(run: run)
                 guard isCurrent(run) else { return }
+                try await ensureModels(run: run)
+                guard isCurrent(run) else { return }
+                synthesizingRun = run
+                defer { if synthesizingRun == run { synthesizingRun = nil } }
                 let planned = try await plan(sentence, text: text, tokens: tokens, voice: voice)
                 guard isCurrent(run) else { return }
                 commit(planned)
@@ -449,6 +532,11 @@ final class PocketSpeechEngine: SpeechEngine {
     }
 
     private func teardown() {
+        cancelIdleRelease()
+        reloadTask?.cancel()
+        reloadTask = nil
+        idleReleased = false
+        synthesizingRun = nil
         producerTask?.cancel()
         displayTask?.cancel()
         producerTask = nil
