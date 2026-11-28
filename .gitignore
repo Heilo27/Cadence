@@ -24,3 +24,7 @@ Cadence.xcodeproj/
 
 # Scratch
 .claude/scratch/
+
+# Local-only sample books (derivative works; never published)
+Cadence/Resources/SampleBooks/*
+!Cadence/Resources/SampleBooks/.gitkeep
