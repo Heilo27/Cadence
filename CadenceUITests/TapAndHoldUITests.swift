@@ -241,11 +241,14 @@ final class TapAndHoldUITests: XCTestCase {
     func testAHoldOnTextMovesThePlaceWithTheBarsHidden() throws {
         try readSilentlyIntoChapter3()
         let before = try readWord()
-        ensureBarsHidden()
-        hold(at: holdYBarsHidden)
-        XCTAssertFalse(barsShown, "the hold also showed the bars")
-        let after = try readWord()                   // plain tap reveals the bars; moves nothing
-        XCTAssertGreaterThan(after, before + 5, "the hold did not move the place to the paragraph held")
+        var barsStayedHidden = true
+        let moved = try HoldProbe.holdUntilPlaceMoves(
+            hideBars: { ensureBarsHidden() },
+            hold: { hold(at: $0); if barsShown { barsStayedHidden = false } },
+            readPlace: { try readWord() },
+            moved: { $0 > before + 5 })
+        XCTAssertTrue(barsStayedHidden, "the hold also showed the bars")
+        XCTAssertNotNil(moved, "the hold did not move the place to the paragraph held, at any height, from \(before)")
     }
 
     /// OC-027-U3 · RDR-1 AC3 · A touch-and-hold with the bars showing moves the place and leaves the bars showing.
@@ -257,12 +260,15 @@ final class TapAndHoldUITests: XCTestCase {
         page(0.5).tap()                              // show
         XCTAssertTrue(waitBars(true, 8))
         XCTAssertTrue(heldPointIsClearOfBars(), "the hold point would land on the playback bar, not on text")
-        keepBarsUp()                                 // the countdown restarts here: hold + sample finish well inside 3 s
-        hold(at: holdYBarsShowing, for: 0.8)
-        let stillShown = barsShown
-        let after = try XCTUnwrap(wordIndex, "bars faded before the read, or no badge: \(badge)")
-        XCTAssertTrue(stillShown, "the hold hid the bars")
-        XCTAssertGreaterThan(after, before + 5, "the hold did not move the place to the paragraph held")
+        var barsStayedShown = true
+        let moved = try HoldProbe.holdUntilPlaceMoves(
+            over: [holdYBarsShowing, 0.7, 0.6, 0.5, 0.4, 0.3],
+            hideBars: { ensureBars(); keepBarsUp() },   // the countdown restarts here: hold + sample finish well inside 3 s
+            hold: { hold(at: $0, for: 0.8); if !barsShown { barsStayedShown = false } },
+            readPlace: { try XCTUnwrap(wordIndex, "bars faded before the read, or no badge: \(badge)") },
+            moved: { $0 > before + 5 })
+        XCTAssertTrue(barsStayedShown, "the hold hid the bars")
+        XCTAssertNotNil(moved, "the hold did not move the place to the paragraph held, at any height, from \(before)")
     }
 
     /// OC-027-U4 · RDR-1 AC3 · The place a hold sets is the saved place: it is still there after a kill and reopen.

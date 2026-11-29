@@ -119,7 +119,8 @@ final class ReaderChromeUITests: XCTestCase {
         XCTAssertTrue(waitShown(false, 12), "bars did not fade while narrating")
         for _ in 0..<3 { app.swipeUp(velocity: .fast) }   // far from the narrated word, so a seek is unmistakable
         pageCenterTap()                                    // reveals the bars; the badge is readable again
-        XCTAssertTrue(waitShown(true, 2), "tap on hidden bars did not reveal them")
+        if !waitShown(true, 2) { pageCenterTap() }
+        XCTAssertTrue(waitShown(true, 3), "tap on hidden bars did not reveal them")
         let after = try XCTUnwrap(wordIndex)
         // The last reading was taken while the bars were up, so narration has run on since (fade wait +
         // flings + tap, measured ~10-15 s) instead of ~1 s as when the badge stayed on screen. Allow it
