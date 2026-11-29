@@ -639,7 +639,12 @@ final class ReadingSession {
     // MARK: Navigation
 
     func goToChapter(_ index: Int) {
-        guard document?.chapters.indices.contains(index) == true else { return }
+        // TASK-029: says whether a chapter control's tap reached here and whether it was refused.
+        NarrationTrace.shared.record("goToChapter from=\(chapterIndex) to=\(index) count=\(chapterCount)")
+        guard document?.chapters.indices.contains(index) == true else {
+            NarrationTrace.shared.record("goToChapter refused: \(index) outside 0..<\(chapterCount)")
+            return
+        }
         engine.stop()
         isPaused = false          // new chapter → the paused buffer is stale
         chapterIndex = index
