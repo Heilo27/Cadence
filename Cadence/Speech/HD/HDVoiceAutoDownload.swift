@@ -128,6 +128,11 @@ final class HDVoiceAutoDownloader {
         self.startDownload = startDownload ?? { [store] in store.startDownload() }
     }
 
+    func startAtAppLaunch(environment: [String: String] = ProcessInfo.processInfo.environment) {
+        guard !AppEnvironment.isRunningTests(environment: environment) else { return }
+        start()
+    }
+
     func start() {
         guard !isStarted else { return }
         isStarted = true

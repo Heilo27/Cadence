@@ -10,8 +10,7 @@ final class QATask027AttackUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         executionTimeAllowance = 600
-        app = XCUIApplication()
-        app.launch()
+        app = XCUIApplication.launchedForUITest()
     }
 
     // MARK: helpers (same shape as TapAndHoldUITests, which keeps its own private)

@@ -18,8 +18,7 @@ final class ReaderChromeUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app = XCUIApplication()
-        app.launch()
+        app = XCUIApplication.launchedForUITest()
     }
 
     /// Opens the first book in the library and waits for the reader bars.

@@ -14,6 +14,14 @@ enum AppEnvironment {
 
     /// Pure form of the check, so it can be tested without a real environment.
     static func isRunningTests(environment: [String: String]) -> Bool {
+        isUnitTestHost(environment: environment) || isUITestLaunch(environment: environment)
+    }
+
+    static func isUnitTestHost(environment: [String: String]) -> Bool {
         environment["XCTestConfigurationFilePath"] != nil
+    }
+
+    static func isUITestLaunch(environment: [String: String]) -> Bool {
+        environment[UITestLaunch.key] == UITestLaunch.value
     }
 }

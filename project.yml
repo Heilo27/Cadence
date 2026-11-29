@@ -63,6 +63,7 @@ targets:
     platform: iOS
     sources:
       - path: CadenceUITests
+      - path: Cadence/App/UITestLaunch.swift
     dependencies:
       - target: Cadence
     settings:
