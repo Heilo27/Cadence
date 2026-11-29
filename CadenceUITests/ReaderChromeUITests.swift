@@ -3,13 +3,10 @@ import XCTest
 /// TASK-015 blind QA (Worf): the reader chrome as the reader touches it (RDR-1), driven through
 /// real touches on a simulator. A hidden bar fades by opacity, takes no touches (`allowsHitTesting`)
 /// and is `accessibilityHidden`; under XCUITest it can still resolve in the hierarchy, so "shown"
-/// below means `exists && isHittable`, never `exists` alone.
+/// below means the `reader.chromeState` seam says "shown" (`app.barsShown`), never `exists` alone.
 final class ReaderChromeUITests: XCTestCase {
     private var app: XCUIApplication!
-    private var play: XCUIElement { app.buttons["Next chapter"] }  // label-stable bar control (Play flips to Pause)
-    /// A faded bar stays in the accessibility tree under XCUITest but is not hittable (opacity 0 +
-    /// allowsHitTesting false), so "shown" means hittable.
-    private var shown: Bool { play.exists && play.isHittable }
+    private var shown: Bool { app.barsShown }
     private func waitShown(_ want: Bool, _ timeout: TimeInterval) -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while Date() < end { if shown == want { return true }; usleep(100_000) }
@@ -36,12 +33,18 @@ final class ReaderChromeUITests: XCTestCase {
 
     private func pageCenterTap() { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
 
+    private func showBars() {
+        guard !shown else { return }
+        pageCenterTap()
+        _ = waitShown(true, 3)
+    }
+
     /// OC-015-U1 · AC1 · bars up on first open and gone by themselves a few seconds later.
     func testBarsAutoHideOnFirstOpen() throws {
         try openFirstBook()
-        XCTAssertTrue(app.buttons["Next chapter"].isHittable)
+        XCTAssertTrue(shown)
         XCTAssertTrue(waitShown(false, 8), "bars did not fade on their own")
-        XCTAssertFalse(app.buttons["Next chapter"].isHittable)
+        XCTAssertFalse(shown)
     }
 
     /// OC-015-U2 · AC3 · tap on text with bars hidden reveals and does not seek; tap while shown hides.
@@ -157,6 +160,7 @@ final class ReaderChromeUITests: XCTestCase {
         // The sim keeps the chosen speed between runs: pick a target that differs from whatever is set.
         let original = speedButton.label.replacingOccurrences(of: "Reading speed, ", with: "")
         let target = original == "1.5×" ? "2×" : "1.5×"
+        showBars()
         speedButton.tap()
         XCTAssertTrue(app.staticTexts["Reading Speed"].waitForExistence(timeout: 3), "dialog did not open\n\(app.debugDescription)")
         sleep(5)
@@ -191,6 +195,7 @@ final class ReaderChromeUITests: XCTestCase {
         let voiceButton = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Voice:")).firstMatch
         let before = voiceButton.label
         let other = before == "Voice: Male" ? "Female" : "Male"
+        showBars()
         voiceButton.tap()
         XCTAssertTrue(app.staticTexts["Voice"].waitForExistence(timeout: 3), "voice dialog did not open\n\(app.debugDescription)")
         XCTAssertTrue(voiceChoice("Female").exists && voiceChoice("Male").exists, "voice dialog lost a choice\n\(app.debugDescription)")

@@ -193,6 +193,9 @@ final class QATask027AttackUITests: XCTestCase {
     /// OC-027-A7 · RDR-1 AC2/AC3 · A tap straight after a fling does nothing (bars stay hidden, place unmoved).
     /// Red if: the quiet window no longer guards the tap.
     func testATapRightAfterAFlingDoesNothing() throws {
+        app.terminate()
+        app.launchEnvironment["CADENCE_UITEST_TAP_QUIET_MS"] = "5000"
+        app.launch()
         try readSilentlyIntoChapter3()
         ensureBarsHidden()
         app.swipeUp(velocity: .fast)

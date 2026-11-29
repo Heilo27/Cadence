@@ -140,7 +140,9 @@ struct HighlightedTextView: View {
         // moved on from. So ask again by id until two asks in a row land the page at the same place.
         var landed: CGFloat?
         var steady = 0
+        place.readerTookOver = false
         for _ in 0..<40 {
+            if yieldToReader() { return }
             scrollPosition.scrollTo(id: para.id, anchor: .top)
             try? await Task.sleep(for: .milliseconds(80))
             guard !Task.isCancelled else { return }
@@ -155,6 +157,7 @@ struct HighlightedTextView: View {
         for _ in 0..<10 {
             try? await Task.sleep(for: .milliseconds(60))
             guard !Task.isCancelled else { return }
+            if yieldToReader() { return }
             guard let error = place.offsetError(chapter: chapter.id, paragraph: para.id, fraction: fraction),
                   let probe = place.probeY(chapter: chapter.id) else { continue }
             if abs(error) < 1 { scrollPosition = ScrollPosition(); return }
@@ -164,6 +167,12 @@ struct HighlightedTextView: View {
         // to put its last words at the top), so it is left there and the stored ask is dropped.
         scrollPosition = ScrollPosition()
         Log.reader.error("restore did not settle on word \(word) in chapter \(chapter.id)")
+    }
+
+    private func yieldToReader() -> Bool {
+        guard place.readerTookOver else { return false }
+        scrollPosition = ScrollPosition()
+        return true
     }
 
     // MARK: Paragraph grouping
@@ -406,6 +415,7 @@ final class ScrollPlaceTracker {
     /// The reader moved the page by hand since the last report. Programmatic scrolls (restore,
     /// autoscroll) and a tap that moves nothing never set it, so they cannot overwrite the saved place.
     var userMovedPage = false
+    var readerTookOver = false
     var debounce: Task<Void, Never>?
 
     func setFrame(_ frame: CGRect, paragraph: Int, chapter id: UUID) {
@@ -415,7 +425,10 @@ final class ScrollPlaceTracker {
 
     func setOffset(_ new: Offset, chapter id: UUID) {
         if offsetChapter != id { offsetChapter = id; previousY = nil }
-        if userPhase, let previousY, abs(new.y - previousY) > 0.5 { userMovedPage = true }
+        if userPhase, let previousY, abs(new.y - previousY) > 0.5 {
+            userMovedPage = true
+            readerTookOver = true
+        }
         previousY = new.y
         offset = new
     }

@@ -4,11 +4,10 @@ import XCTest
 /// hidden (RDR-1 AC8). Real touches on a simulator. The badge text starts with "⚙︎".
 final class QABadgeUITests: XCTestCase {
     private var app: XCUIApplication!
-    private var next: XCUIElement { app.buttons["Next chapter"] }
     private var badge: XCUIElement {
         app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "⚙︎")).firstMatch
     }
-    private var barsShown: Bool { next.exists && next.isHittable }
+    private var barsShown: Bool { app.barsShown }
     private var badgeShown: Bool { badge.exists && badge.isHittable }
 
     private func wait(_ timeout: TimeInterval, until cond: () -> Bool) -> Bool {
