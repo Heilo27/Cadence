@@ -180,7 +180,7 @@ final class TapAndHoldUITests: XCTestCase {
     }
 
     private func pageSignature() -> String {
-        app.staticTexts.allElementsBoundByIndex.map(\.label).filter { !$0.hasPrefix("\u{2699}") }.joined(separator: "|")
+        app.staticTexts.allElementsBoundByIndex.map { $0.label }.filter { !$0.hasPrefix("\u{2699}") }.joined(separator: "|")
     }
 
     private func flingToChapterTop() {
