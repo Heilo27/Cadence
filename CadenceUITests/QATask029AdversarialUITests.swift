@@ -165,6 +165,32 @@ final class QATask029AdversarialUITests: XCTestCase {
         XCTAssertTrue(moved.isEmpty, "holds that moved the place: \(moved)")
     }
 
+    func testControlDriftAndRightOfNextHold() throws {
+        try readSilentlyIntoChapter3()
+        var controls: [Int] = []
+        for _ in 0..<5 {
+            ensureBarsHidden(); sleep(4)
+            controls.append(try readWord())
+        }
+        print("ADV control reads \(controls) chapter=\(chapterNumber ?? -1)")
+        ensureBars()
+        let play = barButtonFrames.first { $0.width > 60 } ?? barButtonFrames[0]
+        let nextFrame = buttonFrame("Next chapter")
+        print("ADV frames play=\(play) next=\(nextFrame)")
+        for x in [368.0, 368.0, 364.0, 376.0] {
+            ensureBars()
+            let w0 = try readWord(); let c0 = chapterNumber ?? -1
+            XCTAssertTrue(app.barsShown)
+            point(x, play.midY).press(forDuration: 1.2)
+            let shownAfter = app.barsShown
+            sleep(1)
+            let w1 = try readWord(); let c1 = chapterNumber ?? -1
+            ensureBarsHidden(); sleep(4)
+            let w2 = try readWord(); let c2 = chapterNumber ?? -1
+            print("ADV rightOfNext x=\(x) w0=\(w0) c0=\(c0) w1=\(w1) c1=\(c1) w2=\(w2) c2=\(c2) barsAfterPress=\(shownAfter)")
+        }
+    }
+
     func testMapHitSlopAroundNext() throws {
         try openFirstBook()
         ensureBars()
