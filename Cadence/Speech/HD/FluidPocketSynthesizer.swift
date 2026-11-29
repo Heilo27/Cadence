@@ -47,6 +47,7 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
     private let settings: HDVoiceSettings
     private let loader: PocketModelLoader
     private let retention: Duration
+    private let now: @Sendable () -> ContinuousClock.Instant
     private var manager: (any PocketModelHandle)?
     /// What `manager` was loaded with.
     private var loadedPlacement: HDComputePlacement?
@@ -83,9 +84,11 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
     }
 
     init(directory: URL, settings: HDVoiceSettings = HDVoiceSettings(),
-         retention: Duration = FluidPocketSynthesizer.gpuRetention, loader: PocketModelLoader? = nil) {
+         retention: Duration = FluidPocketSynthesizer.gpuRetention, loader: PocketModelLoader? = nil,
+         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }) {
         self.settings = settings
         self.retention = retention
+        self.now = now
         self.loader = loader ?? Self.fluidLoader(directory: directory)
     }
 
