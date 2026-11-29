@@ -211,7 +211,7 @@ extension HDReadingSessionTests {
             return probe.enqueued > spokenBeforeRetry
         })
         #expect(await waitUntil { env.session.hdNotice == nil })
-        #expect(UserDefaults.standard.string(forKey: HDVoiceSettings.lastFailureKey) == nil)
+        #expect(env.defaults.string(forKey: HDVoiceSettings.lastFailureKey) == nil)
         await env.tearDown()
     }
 
@@ -228,7 +228,7 @@ extension HDReadingSessionTests {
         let engine = try #require(box.engine)
         engine.onFailure?("late: output lost")
         #expect(env.session.hdNotice == nil, "warning shown for a failure after HD was switched off: \(env.session.hdNotice ?? "")")
-        #expect(UserDefaults.standard.string(forKey: HDVoiceSettings.lastFailureKey) == nil)
+        #expect(env.defaults.string(forKey: HDVoiceSettings.lastFailureKey) == nil)
         #expect(env.session.hdVoiceEnabled == false)
         await env.tearDown()
     }

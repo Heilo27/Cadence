@@ -286,7 +286,7 @@ extension HDReadingSessionTests {
         }
         #expect(back, "HD never spoke again")
         #expect(env.session.hdNotice == nil, "settings still shows: \(env.session.hdNotice ?? "")")
-        #expect(UserDefaults.standard.string(forKey: HDVoiceSettings.lastFailureKey) == nil,
+        #expect(env.defaults.string(forKey: HDVoiceSettings.lastFailureKey) == nil,
                 "persisted lastFailure survives a recovery; a new session will show it again")
         await env.tearDown()
     }

@@ -50,7 +50,7 @@ final class QATask019ReverifyUITests: XCTestCase {
         for _ in 0..<3 {
             ensureBars()
             let b = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@", "textformat", "text size")).firstMatch
-            if b.waitForExistence(timeout: 3), b.isHittable { b.tap(); break }
+            if b.waitForExistence(timeout: 3), app.barsShown { b.tap(); break }
         }
         let slider = app.sliders.firstMatch
         XCTAssertTrue(slider.waitForExistence(timeout: 5), "no font-size slider\n\(app.debugDescription)")
@@ -64,12 +64,17 @@ final class QATask019ReverifyUITests: XCTestCase {
 
     private func goToChapter(_ target: Int) throws {
         for _ in 0..<14 {
+            ensureBars()
             let current = try XCTUnwrap(chapterNumber, "no chapter label (bars hidden?)\n\(app.debugDescription)")
             if current == target { return }
-            if !(app.barsShown) { center.tap(); waitForBars() }
-            app.buttons[current < target ? "Next chapter" : "Previous chapter"].tap()
-            let end = Date().addingTimeInterval(20)
-            while Date() < end, chapterNumber == nil || chapterNumber == current { usleep(200_000) }
+            for _ in 0..<3 {
+                ensureBars()
+                app.buttons[current < target ? "Next chapter" : "Previous chapter"].tap()
+                let end = Date().addingTimeInterval(8)
+                while Date() < end, chapterNumber == nil || chapterNumber == current { usleep(200_000) }
+                ensureBars()
+                if let now = chapterNumber, now != current { break }
+            }
         }
         XCTFail("could not reach chapter \(target)")
     }
@@ -161,21 +166,32 @@ final class QATask019ReverifyUITests: XCTestCase {
     /// Red if the restore's repeated scrollTo(id:) keeps pulling the page back to the saved word after a user scroll.
     func testASwipeDuringTheRestoreIsNotFoughtOver() throws {
         try readDeepInChapter3(flicks: 6)
-        let saved = try settledWord()
-        XCTAssertGreaterThan(saved, 800, "fixture is not deep in the chapter")
-        app.terminate()
-        app.launch()
-        let cover = app.scrollViews.firstMatch.images.firstMatch
-        XCTAssertTrue(cover.waitForExistence(timeout: 120), "no cover in library")
-        cover.tap()
-        let t0 = Date()
-        while Date().timeIntervalSince(t0) < 60, !nextButton.exists { usleep(50_000) }   // the reader is up; the restore is running
-        app.swipeUp(velocity: .fast)                // one swipe (~130 words), as early as the UI test can send it
-        print("V1 swipe returned \(Date().timeIntervalSince(t0))s after the reader appeared")
-        sleep(8)                                    // restore window (up to ~3.8 s) is over
-        let after = try settledWord()
-        print("V1 saved=\(saved) after=\(after)")
-        XCTAssertGreaterThan(after, saved + 60, "the page was pulled back to the saved word after the reader scrolled")
+        var base = try settledWord()
+        XCTAssertGreaterThan(base, 800, "fixture is not deep in the chapter")
+        var swipeLandedInRestore = false
+        for attempt in 1...3 {
+            app.terminate()
+            app.launchEnvironment["CADENCE_UITEST_RESTORE_HOLD_MS"] = "3000"
+            app.launch()
+            let cover = app.scrollViews.firstMatch.images.firstMatch
+            XCTAssertTrue(cover.waitForExistence(timeout: 120), "no cover in library")
+            cover.tap()
+            let t0 = Date()
+            while Date().timeIntervalSince(t0) < 60, !nextButton.exists { usleep(50_000) }
+            app.swipeUp(velocity: .fast)
+            let stateAtSwipeEnd = app.restoreState
+            print("V1 attempt \(attempt) swipe returned \(Date().timeIntervalSince(t0))s after the reader appeared, restoreState=\(stateAtSwipeEnd ?? "nil")")
+            sleep(6)
+            let after = try settledWord()
+            print("V1 attempt \(attempt) base=\(base) after=\(after)")
+            if stateAtSwipeEnd == "restoring" || stateAtSwipeEnd == "yielded" {
+                swipeLandedInRestore = true
+                XCTAssertGreaterThan(after, base + 60, "the page was pulled back to the saved word after the reader scrolled")
+                break
+            }
+            base = after
+        }
+        XCTAssertTrue(swipeLandedInRestore, "no swipe landed inside the restore in 3 attempts, so nothing was checked")
     }
 
     /// OC-019-V5 · Given a deep silent place restored on reopen, when the chrome fades and returns twice
@@ -219,10 +235,9 @@ final class QATask019ReverifyUITests: XCTestCase {
         addTeardownBlock { [app] in
             guard let app else { return }
             if app.state != .runningForeground { app.activate() }
-            let bars = app.buttons["Next chapter"]
-            if !(bars.exists && bars.isHittable) { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); sleep(1) }
+            if !app.barsShown { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); sleep(1) }
             let b = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@", "textformat", "text size")).firstMatch
-            if b.waitForExistence(timeout: 3), b.isHittable {
+            if b.waitForExistence(timeout: 3), app.barsShown {
                 b.tap()
                 let s = app.sliders.firstMatch
                 if s.waitForExistence(timeout: 5) { s.adjust(toNormalizedSliderPosition: original) }

@@ -19,7 +19,22 @@ final class ReaderChromeModel {
     /// covers the touch that stops a fling when the scroll view reports it as an ordinary stop.
     static let tapQuietAfterMotion: Duration = .milliseconds(300)
 
+    static var configuredTapQuiet: Duration {
+        #if DEBUG
+        if let raw = ProcessInfo.processInfo.environment["CADENCE_UITEST_TAP_QUIET_MS"], let ms = Int(raw), ms > 0 {
+            return .milliseconds(ms)
+        }
+        #endif
+        return tapQuietAfterMotion
+    }
+
     // MARK: State
+
+    private let tapQuiet: Duration
+
+    init(tapQuiet: Duration = ReaderChromeModel.tapQuietAfterMotion) {
+        self.tapQuiet = tapQuiet
+    }
 
     /// What a tap on the page did. A tap never moves playback or the place (RDR-1 AC3); that is
     /// the touch-and-hold, `longPressMovesPlace`.
@@ -141,7 +156,7 @@ final class ReaderChromeModel {
             return .ignored
         }
         if inMotion { return .ignored }
-        if let lastMotion, now - lastMotion < Self.tapQuietAfterMotion { return .ignored }
+        if let lastMotion, now - lastMotion < tapQuiet { return .ignored }
 
         // VoiceOver keeps the bars up, so there is nothing for a tap to toggle.
         if voiceOverRunning { return .ignored }
