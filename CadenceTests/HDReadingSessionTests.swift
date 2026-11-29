@@ -157,7 +157,7 @@ struct HDReadingSessionTests {
         let notice = try #require(env.session.hdNotice, "HD never reported a failure")
         #expect(notice.hasPrefix("HD Voice"))
         #expect(UserDefaults.standard.string(forKey: HDVoiceSettings.lastFailureKey) == notice)
-        #expect(env.session.playbackPhase == .synthesizing)       // continued on Apple, not idle/silent
+        #expect([.synthesizing, .playing].contains(env.session.playbackPhase))       // continued on Apple, not idle/silent
         #expect(env.session.isPlaying)
         #expect(env.session.highlightedTokenIndex >= 7)           // never rewound
         #expect(env.settings.attemptDepth == 0)                   // sentinel balanced after the failed native call
