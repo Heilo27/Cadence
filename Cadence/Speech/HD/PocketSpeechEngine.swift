@@ -84,6 +84,7 @@ final class PocketSpeechEngine: SpeechEngine {
     private var idleTask: Task<Void, Never>?
     private var reloadTask: Task<Void, Error>?
     private var idleReleased = false
+    private var idleExpired = false
     private var synthesizingRun: Int?
 
     private var runID = 0
@@ -253,6 +254,7 @@ final class PocketSpeechEngine: SpeechEngine {
 
     private func armIdleRelease() {
         idleTask?.cancel()
+        idleExpired = false
         guard isSpeaking else { idleTask = nil; return }
         let run = runID
         let delay = config.idleRelease
@@ -266,9 +268,11 @@ final class PocketSpeechEngine: SpeechEngine {
     private func cancelIdleRelease() {
         idleTask?.cancel()
         idleTask = nil
+        idleExpired = false
     }
 
     private func releaseWhileIdle(run: Int) async {
+        if run == runID { idleExpired = true }
         while true {
             if Task.isCancelled { return }
             if let reload = reloadTask {
@@ -280,7 +284,13 @@ final class PocketSpeechEngine: SpeechEngine {
                 break
             }
         }
-        guard !Task.isCancelled, run == runID, isSpeaking, isPaused, !idleReleased else { return }
+        guard !Task.isCancelled else { return }
+        releaseIfIdleDue(run: run)
+    }
+
+    private func releaseIfIdleDue(run: Int) {
+        guard idleExpired, run == runID, isSpeaking, isPaused, !idleReleased else { return }
+        idleExpired = false
         NarrationTrace.shared.record("hd idle release")
         idleReleased = true
         shutdownModels()
@@ -328,9 +338,14 @@ final class PocketSpeechEngine: SpeechEngine {
             await releaseTask?.value
             try Task.checkCancellation()
             guard isCurrent(run) else { return }
-            try await withFirstResult(timeout: config.prepareTimeout) { try await synth.prepare() }
+            synthesizingRun = run
+            do {
+                defer { if synthesizingRun == run { synthesizingRun = nil } }
+                try await withFirstResult(timeout: config.prepareTimeout) { try await synth.prepare() }
+            }
             isWarm = true
             guard isCurrent(run) else { return }
+            releaseIfIdleDue(run: run)
 
             for sentence in sentences {
                 try await waitForRoom(run: run)
