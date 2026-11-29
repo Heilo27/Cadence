@@ -32,6 +32,10 @@ private final class StubSynth: PocketSynthesizing, @unchecked Sendable {
     var prepareBehavior: Behavior = .good
     /// How long `.slowAfterFirst` makes every request after the first take.
     var slowDelay: Duration = .seconds(5)
+    var shutdownDelay: Duration = .zero
+    private var _events: [String] = []
+    var events: [String] { lock.lock(); defer { lock.unlock() }; return _events }
+    private func log(_ event: String) { lock.lock(); _events.append(event); lock.unlock() }
 
     init(_ behavior: Behavior = .good) { self.behavior = behavior }
 
@@ -46,6 +50,7 @@ private final class StubSynth: PocketSynthesizing, @unchecked Sendable {
     }
 
     func prepare() async throws {
+        log("prepare")
         switch prepareBehavior {
         case .throwing: throw Boom()
         case .hang: try await Task.sleep(for: .seconds(60))
@@ -84,7 +89,11 @@ private final class StubSynth: PocketSynthesizing, @unchecked Sendable {
         }
     }
 
-    func shutdown() async {}
+    func shutdown() async {
+        log("shutdown-begin")
+        if shutdownDelay > .zero { try? await Task.sleep(for: shutdownDelay) }
+        log("shutdown-end")
+    }
 }
 
 private struct StubAligner: WordAligning {
@@ -299,6 +308,33 @@ struct PocketSpeechEngineTests {
         out.autoAdvance = true
         #expect(await waitUntil { rec.finished == 1 })
         #expect(rec.failures.isEmpty, "\(rec.failures)")
+    }
+
+    @Test func aSpeakRightAfterAReleaseWaitsForTheShutdownBeforeLoadingModels() async {
+        let synth = StubSynth(), out = StubOutput()
+        synth.shutdownDelay = .milliseconds(120)
+        let (engine, rec) = makeEngine(synth, output: out)
+        engine.releaseModels()
+        engine.speak(text: chapter, tokens: Tokenizer.tokenize(chapter), from: 0, rate: 1.0, gender: .female)
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(rec.failures.isEmpty)
+        let events = synth.events
+        let shutdownEnd = events.firstIndex(of: "shutdown-end")
+        let prepare = events.firstIndex(of: "prepare")
+        #expect(shutdownEnd != nil && prepare != nil && shutdownEnd! < prepare!, "got \(events)")
+    }
+
+    @Test func aWarmUpRightAfterAReleaseWaitsForTheShutdownBeforeLoadingModels() async {
+        let synth = StubSynth(), out = StubOutput()
+        synth.shutdownDelay = .milliseconds(120)
+        let (engine, _) = makeEngine(synth, output: out)
+        engine.releaseModels()
+        engine.warmUp()
+        #expect(await waitUntil { engine.isWarm })
+        let events = synth.events
+        let shutdownEnd = events.firstIndex(of: "shutdown-end")
+        let prepare = events.firstIndex(of: "prepare")
+        #expect(shutdownEnd != nil && prepare != nil && shutdownEnd! < prepare!, "got \(events)")
     }
 
     // MARK: failure contract

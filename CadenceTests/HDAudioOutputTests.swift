@@ -171,6 +171,19 @@ struct HDAudioOutputTests {
         #expect(r.output.playedFrames == 1200)
     }
 
+    @Test func anUnderrunThatEndsWhilePausedStillReanchorsWhenAudioArrivesPaused() throws {
+        let r = try Rig()
+        r.output.enqueue(Rig.ramp(0, 1000))
+        r.backend.advance(1500)
+        r.output.pause()
+        #expect(r.output.playedFrames == 1000)
+        r.output.enqueue(Rig.ramp(1000, 500))
+        #expect(r.output.playedFrames == 1000, "audio queued while paused has not been heard")
+        r.output.resume()
+        r.backend.advance(200)
+        #expect(r.output.playedFrames == 1200)
+    }
+
     // MARK: Rebuild: nothing repeated, nothing skipped
 
     @Test func aRebuildContinuesAtTheFrameTheListenerReached() throws {

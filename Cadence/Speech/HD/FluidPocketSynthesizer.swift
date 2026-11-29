@@ -139,10 +139,11 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
     }
 
     func shutdown() async {
-        loadTask?.cancel()
-        loadTask = nil
-        await manager?.cleanup()
+        let previous = manager
         manager = nil
         loadedPlacement = nil
+        loadTask?.cancel()
+        loadTask = nil
+        await previous?.cleanup()
     }
 }

@@ -77,6 +77,7 @@ final class PocketSpeechEngine: SpeechEngine {
     private let lifecycleObservers: ObserverBag
     private let notificationCenter: NotificationCenter
     private var warmTask: Task<Void, Never>?
+    private var releaseTask: Task<Void, Never>?
 
     private var runID = 0
     private var failed = false
@@ -197,18 +198,21 @@ final class PocketSpeechEngine: SpeechEngine {
         guard !isWarm, warmTask == nil else { return }
         let synth = synthesizer
         let timeout = config.prepareTimeout
+        let pendingRelease = releaseTask
         NarrationTrace.shared.record("hd warm-up begin")
         warmTask = Task { [weak self] in
             do {
+                await pendingRelease?.value
+                try Task.checkCancellation()
                 try await withFirstResult(timeout: timeout) { try await synth.prepare() }
-                guard let self, self.warmTask != nil else { return }
+                guard let self, !Task.isCancelled else { return }
                 self.isWarm = true
                 self.warmTask = nil
                 NarrationTrace.shared.record("hd warm-up done")
             } catch is CancellationError {
-                self?.warmTask = nil
+                return
             } catch {
-                guard let self, self.warmTask != nil else { return }
+                guard let self, !Task.isCancelled else { return }
                 self.warmTask = nil
                 Log.speech.error("HD.warmUp failed: \(error.localizedDescription, privacy: .public)")
                 NarrationTrace.shared.record("hd warm-up fail: \(error)")
@@ -226,7 +230,11 @@ final class PocketSpeechEngine: SpeechEngine {
         warmTask = nil
         isWarm = false
         let synth = synthesizer
-        Task { await synth.shutdown() }
+        let previous = releaseTask
+        releaseTask = Task {
+            await previous?.value
+            await synth.shutdown()
+        }
     }
 
     func deactivateAudioSession() {
@@ -243,6 +251,9 @@ final class PocketSpeechEngine: SpeechEngine {
             guard isCurrent(run) else { return }
             output.setPlaybackRate(rate)
             let synth = synthesizer
+            await releaseTask?.value
+            try Task.checkCancellation()
+            guard isCurrent(run) else { return }
             try await withFirstResult(timeout: config.prepareTimeout) { try await synth.prepare() }
             isWarm = true
             guard isCurrent(run) else { return }
