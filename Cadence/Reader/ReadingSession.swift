@@ -114,7 +114,8 @@ final class ReadingSession {
     /// Models on disk + download state. The app-wide store, shared with the settings sheet
     /// and the automatic downloader, so an install that finishes mid-read is seen here.
     let hdStore: HDVoiceModelStore
-    private let hdSettings = HDVoiceSettings()
+    private let hdSettings: HDVoiceSettings
+    private let hdDownloader: HDVoiceAutoDownloader
     /// Built on first use; nil until HD is actually played.
     private var hdEngine: PocketSpeechEngine?
     /// Set when HD failed in a way a retry will not fix (see `HDRecoveryPolicy`); cleared when the
@@ -159,7 +160,7 @@ final class ReadingSession {
     func setHDVoiceEnabled(_ enabled: Bool) {
         // The one switch (shared with the library settings screen): writes it, clears stale notices,
         // stops a download nobody is waiting for, or starts one if the model is missing.
-        HDVoiceAutoDownloader.shared.setHDEnabled(enabled)
+        hdDownloader.setHDEnabled(enabled)
         hdVoiceEnabled = enabled
         if enabled { hdFellBack = false; hdHasSpoken = false; hdRecovery.reset() }
         hdNotice = enabled ? nil : hdNotice
@@ -216,7 +217,7 @@ final class ReadingSession {
     private func hdEngineInstance() -> PocketSpeechEngine {
         if let hdEngine { return hdEngine }
         let hd = hdEngineFactory?(hdStore) ?? PocketSpeechEngine(
-            synthesizer: FluidPocketSynthesizer(directory: hdStore.rootDirectory),
+            synthesizer: FluidPocketSynthesizer(directory: hdStore.rootDirectory, settings: hdSettings),
             aligner: SpeechAnalyzerWordAligner(),
             output: AVAudioEngineHDOutput())
         hd.pronunciationEntries = library.pronunciation.entries
@@ -289,9 +290,13 @@ final class ReadingSession {
     init(book: Book, context: ModelContext, library: LibraryStore,
          notificationCenter: NotificationCenter = .default,
          hdStore: HDVoiceModelStore = .shared,
+         hdSettings: HDVoiceSettings = HDVoiceSettings(),
+         hdDownloader: HDVoiceAutoDownloader = .shared,
          hdEngineFactory: ((HDVoiceModelStore) -> PocketSpeechEngine)? = nil) {
         self.book = book
         self.hdStore = hdStore
+        self.hdSettings = hdSettings
+        self.hdDownloader = hdDownloader
         hdStore.refresh()
         self.audioEvents = AudioSessionEventMonitor(center: notificationCenter)
         self.hdEngineFactory = hdEngineFactory

@@ -226,8 +226,8 @@ struct QATask040SessionTests {
 
     private func makeEnv(_ box: Box) throws -> HDReadingSessionTests.Env {
         let output = InterruptionOutput()
-        return try HDReadingSessionTests.Env(installModels: true, enabled: true, hdEngineFactory: { store in
-            let e = PocketSpeechEngine(synthesizer: FluidPocketSynthesizer(directory: store.rootDirectory),
+        return try HDReadingSessionTests.Env(installModels: true, enabled: true, hdSettingsEngineFactory: { store, settings in
+            let e = PocketSpeechEngine(synthesizer: FluidPocketSynthesizer(directory: store.rootDirectory, settings: settings),
                                        aligner: nil, output: output)
             box.engine = e
             return e

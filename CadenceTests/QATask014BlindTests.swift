@@ -648,8 +648,8 @@ extension HDReadingSessionTests {
     // routed through the Apple engine's speak().
     @Test func qa014FallbackToAppleFromAFailedHDLoadStartsTheKeepAlive() async throws {
         let output = InterruptionOutput()
-        let env = try Env(installModels: true, enabled: true, hdEngineFactory: { store in
-            PocketSpeechEngine(synthesizer: FluidPocketSynthesizer(directory: store.rootDirectory),
+        let env = try Env(installModels: true, enabled: true, hdSettingsEngineFactory: { store, settings in
+            PocketSpeechEngine(synthesizer: FluidPocketSynthesizer(directory: store.rootDirectory, settings: settings),
                                aligner: nil, output: output)
         })
         let backend = qaArm(env)

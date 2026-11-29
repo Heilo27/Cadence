@@ -224,3 +224,9 @@ What the listener experiences, on both engines (Apple and HD):
 
 ## Regenerating the project
 `xcodegen generate` (resolves the pinned FluidAudio package). Info.plist is not managed by XcodeGen. Don't hand-edit the pbxproj.
+
+## Test isolation: HD state and the unit/UI split (2026-11-28, TASK-053)
+- Swift Testing runs suites in parallel inside one process, so no test may touch process-wide state. Cause of the unit-stage cascade: every suite that faked an installed HD model wrote into the single `Application Support/HDVoice` root and the `.standard` defaults inside `HDReadingSessionTests.Env.init`, so one suite's delete-then-write (or `tearDown`) removed another suite's models mid-test (the `real HD models present` refusals, `backend.isRunning` and `appleEngine.paused` failures).
+- Each `HDReadingSessionTests.Env` now owns a temp models root, a private `UserDefaults` suite, its own `HDVoiceSettings` and its own `HDVoiceAutoDownloader`, and hands them to `ReadingSession.init(hdStore:hdSettings:hdDownloader:)`. `Env.writeFakeModels` and `Env.init` refuse the app's real `HDVoiceModelStore.defaultRoot`. Regression: `HDEnvIsolationTests` (two and six live Envs, real-root refusal). A new suite that needs HD models builds an `Env`; it never writes to `defaultRoot` or `.standard`.
+- Unit and UI stages are separate runs. Unit: `-only-testing:CadenceTests`. UI: `-only-testing:CadenceUITests`. The UI stage alone takes about 35 minutes on the peer, so one combined run exceeds the 2400s peer wall cap and is killed before the unit stage reports; run them as two invocations and read each summary.
+- `QARealBooksTests.realBooksAreCleanAndKeepEveryPlace` exceeded its 120s limit because of per-call mapper rebuilds; the fix is TASK-048 (`fix/test-hygiene`) and lands with that merge.
