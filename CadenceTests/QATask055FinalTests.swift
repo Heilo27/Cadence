@@ -14,6 +14,8 @@ private final class FinBay: @unchecked Sendable {
         var heldLoads: Set<Int> = []
         var heldSynth: Set<Int> = []
         var failSynth: Set<Int> = []
+        var stubborn: Set<Int> = []
+        var usedAfterCleanup = 0
         var entered: [Int: Int] = [:]
     }
 
@@ -52,6 +54,9 @@ private final class FinBay: @unchecked Sendable {
     fileprivate func enter(_ id: Int) { lock.withLock { $0.entered[id, default: 0] += 1 } }
     fileprivate func isHeld(_ id: Int) -> Bool { lock.withLock { $0.heldSynth.contains(id) } }
     fileprivate func shouldFail(_ id: Int) -> Bool { lock.withLock { $0.failSynth.contains(id) } }
+    fileprivate func isStubborn(_ id: Int) -> Bool { lock.withLock { $0.stubborn.contains(id) } }
+    fileprivate func noteUseAfterCleanup() { lock.withLock { $0.usedAfterCleanup += 1 } }
+    func useAfterCleanupCount() -> Int { read { $0.usedAfterCleanup } }
 }
 
 private final class FinHandle: PocketModelHandle, @unchecked Sendable {
@@ -73,7 +78,10 @@ private final class FinHandle: PocketModelHandle, @unchecked Sendable {
         counters.withLock { $0.inFlight += 1 }
         defer { counters.withLock { $0.inFlight -= 1 } }
         bay.enter(id)
-        while bay.isHeld(id) { try await Task.sleep(for: .milliseconds(5)) }
+        if cleanups > 0 { bay.noteUseAfterCleanup() }
+        while bay.isHeld(id) {
+            if bay.isStubborn(id) { try? await Task.sleep(for: .milliseconds(5)) } else { try await Task.sleep(for: .milliseconds(5)) }
+        }
         if bay.shouldFail(id) { throw FinError.synthesis(id) }
         await Task.yield()
         return [Float(id)]
@@ -362,5 +370,51 @@ struct QATask055FinalTests {
         await synth.shutdown()
         #expect(await eventually { bay.cleanups(3) == 1 })
         #expect(bay.anyDoubleCleanup() == false)
+    }
+
+    @Test func aGenuineFailureOfARevivedSetThatCoincidesWithCancellationDoesNotLeaveTheBrokenSetInstalledForever() async throws {
+        let bay = FinBay()
+        let (synth, cleanup) = makeFinal(bay); defer { cleanup() }
+        try await reviveGpuSet(synth)
+        bay.hold(synth: 1)
+        bay.configure { $0.failSynth = [1]; $0.stubborn = [1] }
+        let sentence = Task { try await synth.synthesize(text: "x", voice: "caro_davy") }
+        #expect(await eventually { bay.entered(1) == 1 })
+        sentence.cancel()
+        bay.release(synth: 1)
+        let outcome = await sentence.result
+        if case .success = outcome { Issue.record("a failing set must not report success") }
+        #expect(bay.gpuLoads() == 1)
+        let recovered = try await synth.synthesize(text: "y", voice: "caro_davy")
+        #expect(recovered == [3])
+        #expect(bay.gpuLoads() == 2)
+        #expect(await eventually { bay.cleanups(1) == 1 })
+        #expect(bay.entered(1) == 2)
+        await synth.shutdown()
+        #expect(await eventually { bay.cleanups(3) == 1 })
+        #expect(bay.anyDoubleCleanup() == false)
+    }
+
+    @Test func aStaleRevivedSetFailingWhileItIsStillParkedIsNeverRevivedAfterItsCleanup() async throws {
+        var violations = 0
+        for round in 0..<60 {
+            let bay = FinBay()
+            let (synth, cleanup) = makeFinal(bay)
+            try await reviveGpuSet(synth)
+            bay.hold(synth: 1)
+            bay.configure { $0.failSynth = [1] }
+            let sentence = Task { try await synth.synthesize(text: "x", voice: "caro_davy") }
+            #expect(await eventually { bay.entered(1) == 1 })
+            try await move(synth, to: .cpuOnly)
+            bay.release(synth: 1)
+            try? await Task.sleep(for: .microseconds(round * 150))
+            synth.setPlacement(.gpu)
+            _ = await sentence.result
+            _ = try? await synth.synthesize(text: "y", voice: "caro_davy")
+            violations += bay.useAfterCleanupCount()
+            await synth.shutdown()
+            cleanup()
+        }
+        #expect(violations == 0)
     }
 }
