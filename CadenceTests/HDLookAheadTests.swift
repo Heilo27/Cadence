@@ -184,4 +184,21 @@ struct HDLookAheadTests {
         slowEngine.stop()
         fastEngine.stop()
     }
+
+    @Test func lookAheadDepthAtAnOutOfRangeRateMatchesTheNearestOfferedSpeed() async {
+        let text = Array(repeating: sentence(words: 9), count: 60).joined(separator: " ")
+        let (atCap, capEngine, _) = start(text: text, rate: 1.5, frozen: true)
+        let (above, aboveEngine, _) = start(text: text, rate: 3.0, frozen: true)
+        let (atFloor, floorEngine, _) = start(text: text, rate: 0.7, frozen: true)
+        let (below, belowEngine, _) = start(text: text, rate: 0.3, frozen: true)
+        #expect(await waitUntil { atCap.queuedSeconds >= 22 && above.queuedSeconds >= 22 && atFloor.queuedSeconds >= 10 && below.queuedSeconds >= 10 })
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(above.buffers.count == atCap.buffers.count, "3.0x queued \(above.buffers.count), 1.5x queued \(atCap.buffers.count)")
+        #expect(below.buffers.count == atFloor.buffers.count, "0.3x queued \(below.buffers.count), 0.7x queued \(atFloor.buffers.count)")
+        #expect(atCap.buffers.count > atFloor.buffers.count)
+        capEngine.stop()
+        aboveEngine.stop()
+        floorEngine.stop()
+        belowEngine.stop()
+    }
 }
