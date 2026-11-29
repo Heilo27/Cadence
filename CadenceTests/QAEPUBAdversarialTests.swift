@@ -744,7 +744,7 @@ struct QAMigrationSessionTests {
     }
 
     private func session(_ env: Env) -> ReadingSession {
-        ReadingSession(book: env.book, context: env.context, library: LibraryStore())
+        ReadingSession(book: env.book, context: env.context, library: LibraryStore(), appleEngine: QuietAudio.appleEngine())
     }
 
     // OC AC7 (the highest-risk path). An existing book with a saved place and bookmarks, opened under

@@ -27,7 +27,7 @@ extension AVSpeechSynthesizer: SpeechSynthesizing {}
 
 @MainActor
 final class AppleSpeechEngine: NSObject, SpeechEngine {
-    var synth: any SpeechSynthesizing = AVSpeechSynthesizer() {
+    var synth: any SpeechSynthesizing {
         didSet {
             oldValue.delegate = nil
             synth.delegate = self
@@ -141,17 +141,22 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
                 RemoteDiagnostics.sessionActivation(active: false, error: nil)
             })
     }
-    var sessionControl = SessionControl.system
+    var sessionControl: SessionControl
 
     /// Keeps the app's audio I/O alive while narration plays, so iOS does not suspend the
     /// app (and with it the `didFinish` refill below) with the screen locked. See the type's
     /// doc comment. A seam for tests; production uses the silent-engine default.
-    var keepAlive = NarrationKeepAlive()
+    var keepAlive: NarrationKeepAlive
 
     // Removed from `deinit`, which is nonisolated (same pattern as `AudioSessionEventMonitor`).
     nonisolated(unsafe) private var lifecycleObservers: [NSObjectProtocol] = []
 
-    override init() {
+    init(synth: any SpeechSynthesizing = AVSpeechSynthesizer(),
+         sessionControl: SessionControl = .system,
+         keepAlive: NarrationKeepAlive = NarrationKeepAlive()) {
+        self.synth = synth
+        self.sessionControl = sessionControl
+        self.keepAlive = keepAlive
         super.init()
         synth.delegate = self
         activateAudioSession()

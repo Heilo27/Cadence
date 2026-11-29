@@ -487,12 +487,12 @@ struct QAReaderTests {
         UserDefaults.standard.set("male", forKey: "defaultVoiceGender")
         let fresh = try Env(progress: nil)
         let library = LibraryStore()
-        let s1 = ReadingSession(book: fresh.book, context: fresh.context, library: library)
+        let s1 = ReadingSession(book: fresh.book, context: fresh.context, library: library, appleEngine: QuietAudio.appleEngine())
         #expect(s1.speechRate == 1.3)
         #expect(s1.voiceGender == .male)
 
         let opened = try Env(progress: ReadingProgress(speechRate: 0.8, voiceGender: "female"))
-        let s2 = ReadingSession(book: opened.book, context: opened.context, library: LibraryStore())
+        let s2 = ReadingSession(book: opened.book, context: opened.context, library: LibraryStore(), appleEngine: QuietAudio.appleEngine())
         #expect(s2.speechRate == 0.8)
         #expect(s2.voiceGender == .female)
     }
@@ -501,7 +501,7 @@ struct QAReaderTests {
     /// or reaching the final word of the final chapter does not save 100%.
     @Test func restoredIndexIsClampedAndTheLastWordSaves100Percent() async throws {
         let env = try Env(progress: ReadingProgress(chapterIndex: 0, wordIndex: 9_999_999))
-        let session = ReadingSession(book: env.book, context: env.context, library: LibraryStore())
+        let session = ReadingSession(book: env.book, context: env.context, library: LibraryStore(), appleEngine: QuietAudio.appleEngine())
         await session.load()
         let words = try #require(session.currentChapter?.words.count)
         #expect(session.highlightedTokenIndex == words - 1)
@@ -515,7 +515,7 @@ struct QAReaderTests {
     /// Red if: leaving the active scene does not write the position (called by ReaderContainerView on phase change).
     @Test func savingOnBackgroundWritesTheCurrentPosition() async throws {
         let env = try Env(progress: nil)
-        let session = ReadingSession(book: env.book, context: env.context, library: LibraryStore())
+        let session = ReadingSession(book: env.book, context: env.context, library: LibraryStore(), appleEngine: QuietAudio.appleEngine())
         await session.load()
         session.highlightedTokenIndex = 7
         session.saveProgress(throttled: false)

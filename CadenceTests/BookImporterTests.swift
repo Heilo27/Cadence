@@ -236,7 +236,7 @@ struct BookImporterTests {
         let library = LibraryStore()
         library.defaultSpeechRate = 1.5
         library.defaultVoiceGender = "male"
-        let session = ReadingSession(book: book, context: box.context, library: library)
+        let session = ReadingSession(book: book, context: box.context, library: library, appleEngine: QuietAudio.appleEngine())
 
         #expect(session.speechRate == 1.5)
         #expect(session.voiceGender == .male)

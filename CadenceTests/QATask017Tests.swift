@@ -719,7 +719,8 @@ struct QAHDCrashSentinelTests {
         #expect(HDVoiceSettings(defaults: env.defaults).recoverFromCrashIfNeeded() == true)   // the Bool CadenceApp discards
         let session2 = ReadingSession(book: env.session.book, context: ModelContext(env.container), library: env.library,
                                       notificationCenter: NotificationCenter(), hdStore: env.session.hdStore,
-                                      hdSettings: env.settings, hdDownloader: env.downloader)
+                                      hdSettings: env.settings, hdDownloader: env.downloader,
+                                      appleEngine: QuietAudio.appleEngine())
         #expect(session2.hdNotice == nil)
         #expect(session2.hdVoiceEnabled == true)
         await env.tearDown()

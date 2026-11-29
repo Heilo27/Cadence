@@ -143,7 +143,7 @@ private struct ParagraphBook {
         book = Book(title: "QA", author: "QA", storedFilename: name)
         container.mainContext.insert(book)
         try container.mainContext.save()
-        session = ReadingSession(book: book, context: container.mainContext, library: LibraryStore())
+        session = ReadingSession(book: book, context: container.mainContext, library: LibraryStore(), appleEngine: QuietAudio.appleEngine())
     }
 
     func tearDown() { session.stopAudio(); try? FileManager.default.removeItem(at: file) }

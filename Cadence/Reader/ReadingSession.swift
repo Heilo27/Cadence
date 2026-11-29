@@ -56,7 +56,7 @@ final class ReadingSession {
     var voiceGender: VoiceGender = .female
 
     // Engine — Apple's AVSpeechSynthesizer (premium neural voices when installed).
-    let appleEngine = AppleSpeechEngine()
+    let appleEngine: AppleSpeechEngine
     private let enricher = ProsodyEnricher()
 
     /// Lock-screen / Control Center controls.
@@ -292,8 +292,10 @@ final class ReadingSession {
          hdStore: HDVoiceModelStore = .shared,
          hdSettings: HDVoiceSettings = HDVoiceSettings(),
          hdDownloader: HDVoiceAutoDownloader = .shared,
-         hdEngineFactory: ((HDVoiceModelStore) -> PocketSpeechEngine)? = nil) {
+         hdEngineFactory: ((HDVoiceModelStore) -> PocketSpeechEngine)? = nil,
+         appleEngine: AppleSpeechEngine = AppleSpeechEngine()) {
         self.book = book
+        self.appleEngine = appleEngine
         self.hdStore = hdStore
         self.hdSettings = hdSettings
         self.hdDownloader = hdDownloader

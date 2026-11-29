@@ -54,7 +54,7 @@ struct ReadingPositionTests {
 
         let book = Book(title: "Scroll", author: "A", storedFilename: name)
         context.insert(book)
-        let session = ReadingSession(book: book, context: context, library: LibraryStore())
+        let session = ReadingSession(book: book, context: context, library: LibraryStore(), appleEngine: QuietAudio.appleEngine())
         await session.load()
         let words = try #require(session.currentChapter?.words.count)
         #expect(words > 20)
