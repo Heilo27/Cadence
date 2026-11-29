@@ -14,9 +14,25 @@ import UIKit
 /// Each enqueued utterance carries its sentence's base token index, so the
 /// synthesizer's `willSpeakRangeOfSpeechString` (reported against the utterance's
 /// stripped text) maps cleanly back to global token indices for word highlighting.
+protocol SpeechSynthesizing: AnyObject {
+    var isSpeaking: Bool { get }
+    var delegate: (any AVSpeechSynthesizerDelegate)? { get set }
+    func speak(_ utterance: AVSpeechUtterance)
+    @discardableResult func stopSpeaking(at boundary: AVSpeechBoundary) -> Bool
+    @discardableResult func pauseSpeaking(at boundary: AVSpeechBoundary) -> Bool
+    @discardableResult func continueSpeaking() -> Bool
+}
+
+extension AVSpeechSynthesizer: SpeechSynthesizing {}
+
 @MainActor
 final class AppleSpeechEngine: NSObject, SpeechEngine {
-    private let synth = AVSpeechSynthesizer()
+    var synth: any SpeechSynthesizing = AVSpeechSynthesizer() {
+        didSet {
+            oldValue.delegate = nil
+            synth.delegate = self
+        }
+    }
 
     /// Per-utterance context for range→token mapping and lifecycle callbacks.
     final class UtteranceContext {
@@ -340,7 +356,7 @@ final class AppleSpeechEngine: NSObject, SpeechEngine {
         contexts.removeAll()
         spokenCount = 0
         produceCursor = 0
-        if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
+        synth.stopSpeaking(at: .immediate)
     }
 
     func deactivateAudioSession() {

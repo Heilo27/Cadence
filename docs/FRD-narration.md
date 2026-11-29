@@ -31,6 +31,7 @@ Narration pauses between sentences, not inside them. One rule decides this for t
 - AC3: An interruption never switches the HD voice to the Apple voice.
 - AC4: If the HD voice cannot restart, it retries for about 5 seconds, then falls back to the Apple voice. Narration is never left silent.
 - AC5: Pressing play after an interruption the system never ended (it said an interruption began and never said it ended) resumes the HD voice at the same word, with no stall failure and no fallback to the Apple voice. Pressing play is the listener taking audio back; if the system still refuses at that moment, the AC4 retry applies.
+- AC6: Starting the Apple voice again (a second play, a seek, a chapter change, a resume after an interruption) before its first sentence has begun speaking drops the sentences already queued before the new ones are queued, and pause and resume only ever act on the newest run. A restart that leaves the old sentences queued can crash the app (Apple's speech engine aborts on "tried to speak an utterance that is already speaking"), so the Apple voice is told to stop on every restart, whether or not it has reported speaking yet.
 
 ## NAR-5 Lock screen
 - AC1: Play and Pause work from the lock screen and from AirPods. Play resumes a paused read where it stopped.
