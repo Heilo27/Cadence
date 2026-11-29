@@ -283,6 +283,27 @@ struct QATask055FinalTests {
         #expect(bay.cleanups(1) == 1)
     }
 
+    @Test func aPrepareAfterShutdownWaitsForTheCancelledLoadBeforeStartingItsOwn() async throws {
+        let bay = FinBay()
+        let (synth, cleanup) = makeFinal(bay); defer { cleanup() }
+        bay.hold(load: 1)
+        let first = Task { try await synth.prepare() }
+        #expect(await eventually { bay.loadCount() == 1 })
+        await synth.shutdown()
+        let second = Task { try await synth.prepare() }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(bay.loadCount() == 1)
+        bay.release(load: 1)
+        _ = await first.result
+        try await second.value
+        #expect(bay.loadCount() == 2)
+        #expect(await eventually { bay.cleanups(1) == 1 })
+        #expect(try await synth.synthesize(text: "x", voice: "caro_davy") == [2])
+        #expect(bay.cleanups(2) == 0)
+        await synth.shutdown()
+        #expect(await eventually { bay.cleanups(2) == 1 })
+    }
+
     @Test func thePlacementFlippingWhileALoadIsInFlightSettlesOnTheWantedPlacementWithoutLosingASet() async throws {
         let bay = FinBay()
         let (synth, cleanup) = makeFinal(bay); defer { cleanup() }
