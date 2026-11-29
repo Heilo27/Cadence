@@ -13,11 +13,13 @@ protocol PocketSynthesizing: Sendable {
     /// Where the neural work runs from now on. Synchronous so a burst of changes keeps its order.
     /// Applies to the next synthesis (the loaded models are swapped for ones with the new placement).
     func setPlacement(_ placement: HDComputePlacement)
+    func releaseParkedModels() async
 }
 
 extension PocketSynthesizing {
     /// Test stubs and synthesizers with one fixed placement ignore it.
     func setPlacement(_ placement: HDComputePlacement) {}
+    func releaseParkedModels() async {}
 }
 
 /// Which processor runs the HD model. The one home of the foreground/background rule.
