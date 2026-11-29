@@ -191,6 +191,33 @@ final class QATask029AdversarialUITests: XCTestCase {
         }
     }
 
+    private var playing: Bool { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Pause")).firstMatch.exists }
+
+    func testAttributeEachPaddingHold() throws {
+        try readSilentlyIntoChapter3()
+        ensureBars()
+        let play = barButtonFrames.first { $0.width > 60 } ?? barButtonFrames[0]
+        let probes: [(String, CGPoint)] = [
+            ("bottomMid12", CGPoint(x: 202, y: play.maxY + 12)),
+            ("bottomMid20", CGPoint(x: 202, y: play.maxY + 20)),
+            ("bottomLeft", CGPoint(x: 100, y: play.maxY + 12)),
+            ("bottomRight", CGPoint(x: 330, y: play.maxY + 12)),
+            ("aboveRowMid", CGPoint(x: 202, y: play.minY - 6)),
+            ("topPadding", CGPoint(x: 202, y: play.minY - 24)),
+        ]
+        for (name, p) in probes {
+            ensureBars()
+            if playing { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Pause")).firstMatch.tap(); sleep(1) }
+            ensureBars()
+            let w0 = try readWord(); let c0 = chapterNumber ?? -1; let p0 = playing
+            point(p.x, p.y).press(forDuration: 1.2)
+            let p1 = playing; let shown = app.barsShown
+            sleep(1)
+            let w1 = try readWord(); let c1 = chapterNumber ?? -1
+            print("ADV attribute \(name) at (\(p.x),\(p.y)) playing \(p0)->\(p1) barsShown=\(shown) word \(w0)->\(w1) chapter \(c0)->\(c1)")
+        }
+    }
+
     func testMapHitSlopAroundNext() throws {
         try openFirstBook()
         ensureBars()
