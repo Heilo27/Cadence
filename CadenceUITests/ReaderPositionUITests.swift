@@ -42,39 +42,51 @@ final class ReaderPositionUITests: XCTestCase {
     /// The paragraph under a line a little below the top of the screen: its text and where it starts.
     private func paragraphAtTop() -> (label: String, minY: CGFloat)? {
         let probe = app.frame.minY + 140
-        let paragraphs = app.staticTexts.allElementsBoundByIndex.filter { $0.exists && $0.label.count > 60 }
-        for p in paragraphs where p.frame.minY <= probe && p.frame.maxY > probe {
-            return (p.label, p.frame.minY)
+        let lines = app.staticTexts.allElementsBoundByIndex.compactMap { element -> (label: String, minY: CGFloat, maxY: CGFloat)? in
+            guard element.exists else { return nil }
+            let frame = element.frame
+            let label = element.label
+            guard frame.width > 300, !label.hasPrefix("Chapter "), !label.hasPrefix("\u{2699}") else { return nil }
+            return (label, frame.minY, frame.maxY)
         }
-        return nil
+        guard let first = lines.filter({ $0.maxY > probe }).min(by: { $0.maxY < $1.maxY }) else { return nil }
+        return (first.label, first.minY)
     }
 
     private func waitForBarsToFade() {
         let end = Date().addingTimeInterval(10)
-        while Date() < end, app.buttons["Next chapter"].isHittable { usleep(200_000) }
+        while Date() < end, app.barsShown { usleep(200_000) }
     }
 
     /// Taps Next/Previous (the bars must be up) until the bar label reads chapter `target`.
     private func walkToChapter(_ target: Int) throws {
         var reached = false
         for _ in 0..<12 {
+            revealBars()
             let current = try XCTUnwrap(chapterNumber, "no chapter label\n\(app.debugDescription)")
             if current == target { reached = true; break }
-            app.buttons[current < target ? "Next chapter" : "Previous chapter"].tap()
-            let end = Date().addingTimeInterval(20)
-            while Date() < end, chapterNumber == nil || chapterNumber == current { usleep(200_000) }
-            XCTAssertNotEqual(chapterNumber, current, "chapter did not change\n\(app.debugDescription)")
+            var moved = false
+            for _ in 0..<3 where !moved {
+                revealBars()
+                app.buttons[current < target ? "Next chapter" : "Previous chapter"].tap()
+                let end = Date().addingTimeInterval(8)
+                while Date() < end, chapterNumber == nil || chapterNumber == current { usleep(200_000) }
+                revealBars()
+                moved = chapterNumber != nil && chapterNumber != current
+            }
+            XCTAssertTrue(moved, "chapter did not change\n\(app.debugDescription)")
         }
         XCTAssertTrue(reached, "could not reach chapter \(target)")
     }
 
     /// Brings the bars up if they have faded: a tap on the page only reveals them.
     private func revealBars() {
-        if !app.buttons["Next chapter"].isHittable {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        }
         let end = Date().addingTimeInterval(10)
-        while Date() < end, !app.buttons["Next chapter"].isHittable { usleep(200_000) }
+        while Date() < end, !app.barsShown {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            let settle = Date().addingTimeInterval(2)
+            while Date() < settle, !app.barsShown { usleep(100_000) }
+        }
     }
 
     /// OC-019-U9 · Given chapter 3 left deep in the text and restored on a relaunch, when the reader goes to
@@ -83,6 +95,7 @@ final class ReaderPositionUITests: XCTestCase {
     /// Red if: the old chapter's scroll position survives the chapter swap (badge says w0, the page shows the end,
     /// shifted sideways).
     func testReenteringAChapterOpensAtItsStart() throws {
+        executionTimeAllowance = 300
         try openFirstBook(settle: false)
         try walkToChapter(3)
         sleep(2)

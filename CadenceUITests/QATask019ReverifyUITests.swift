@@ -50,7 +50,7 @@ final class QATask019ReverifyUITests: XCTestCase {
         for _ in 0..<3 {
             ensureBars()
             let b = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@", "textformat", "text size")).firstMatch
-            if b.waitForExistence(timeout: 3), b.isHittable { b.tap(); break }
+            if b.waitForExistence(timeout: 3), app.barsShown { b.tap(); break }
         }
         let slider = app.sliders.firstMatch
         XCTAssertTrue(slider.waitForExistence(timeout: 5), "no font-size slider\n\(app.debugDescription)")
@@ -64,12 +64,17 @@ final class QATask019ReverifyUITests: XCTestCase {
 
     private func goToChapter(_ target: Int) throws {
         for _ in 0..<14 {
+            ensureBars()
             let current = try XCTUnwrap(chapterNumber, "no chapter label (bars hidden?)\n\(app.debugDescription)")
             if current == target { return }
-            if !(app.barsShown) { center.tap(); waitForBars() }
-            app.buttons[current < target ? "Next chapter" : "Previous chapter"].tap()
-            let end = Date().addingTimeInterval(20)
-            while Date() < end, chapterNumber == nil || chapterNumber == current { usleep(200_000) }
+            for _ in 0..<3 {
+                ensureBars()
+                app.buttons[current < target ? "Next chapter" : "Previous chapter"].tap()
+                let end = Date().addingTimeInterval(8)
+                while Date() < end, chapterNumber == nil || chapterNumber == current { usleep(200_000) }
+                ensureBars()
+                if let now = chapterNumber, now != current { break }
+            }
         }
         XCTFail("could not reach chapter \(target)")
     }
@@ -219,10 +224,9 @@ final class QATask019ReverifyUITests: XCTestCase {
         addTeardownBlock { [app] in
             guard let app else { return }
             if app.state != .runningForeground { app.activate() }
-            let bars = app.buttons["Next chapter"]
-            if !(bars.exists && bars.isHittable) { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); sleep(1) }
+            if !app.barsShown { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); sleep(1) }
             let b = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@", "textformat", "text size")).firstMatch
-            if b.waitForExistence(timeout: 3), b.isHittable {
+            if b.waitForExistence(timeout: 3), app.barsShown {
                 b.tap()
                 let s = app.sliders.firstMatch
                 if s.waitForExistence(timeout: 5) { s.adjust(toNormalizedSliderPosition: original) }

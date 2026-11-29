@@ -15,7 +15,7 @@ struct ReaderContainerView: View {
 
     @State private var session: ReadingSession?
     @State private var settings = ReaderSettings()
-    @State private var chrome = ReaderChromeModel()
+    @State private var chrome = ReaderChromeModel(tapQuiet: ReaderChromeModel.configuredTapQuiet)
     @State private var showSettings = false
     @State private var showChapters = false
 

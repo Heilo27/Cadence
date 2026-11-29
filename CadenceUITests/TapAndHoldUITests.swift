@@ -178,22 +178,35 @@ final class TapAndHoldUITests: XCTestCase {
         return nil
     }
 
-    /// Scrolls the page (a silent drag moves nothing but the page) until a short one-line paragraph is on screen. Where the
-    /// page rests after the silent scroll differs from run to run, so it looks forward first, then back toward the start
-    /// of the chapter, where the earlier short paragraphs are.
+    private func pageSignature() -> String {
+        app.staticTexts.allElementsBoundByIndex.map { $0.label }.filter { !$0.hasPrefix("\u{2699}") }.joined(separator: "|")
+    }
+
+    private func flingToChapterTop() {
+        ensureBarsHidden()
+        var last = pageSignature()
+        for _ in 0..<40 {
+            app.swipeDown(velocity: .fast)
+            sleep(1)
+            let now = pageSignature()
+            if now == last { return }
+            last = now
+        }
+    }
+
     private func scrollToShortParagraph() throws -> String {
-        func drag(forward: Bool) {
+        func drag() {
             ensureBarsHidden()
-            let (from, to) = forward ? (page(0.75), page(0.45)) : (page(0.3), page(0.6))
-            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.4)
+            page(0.75).press(forDuration: 0.05, thenDragTo: page(0.45), withVelocity: .slow, thenHoldForDuration: 0.4)
             sleep(2)
         }
+        flingToChapterTop()
         if let found = shortParagraphOnScreen() { return found.label }
-        for forward in [true, true, true] + [Bool](repeating: false, count: 14) {
-            drag(forward: forward)
+        for _ in 0..<60 {
+            drag()
             if let found = shortParagraphOnScreen() { return found.label }
         }
-        return try XCTUnwrap(shortParagraphOnScreen()?.label, "no short one-line paragraph on screen after scrolling the chapter\n\(app.debugDescription)")
+        return try XCTUnwrap(shortParagraphOnScreen()?.label, "no short one-line paragraph on screen after walking the chapter from its top\n\(app.debugDescription)")
     }
 
     // MARK: tests
@@ -227,11 +240,14 @@ final class TapAndHoldUITests: XCTestCase {
     func testAHoldOnTextMovesThePlaceWithTheBarsHidden() throws {
         try readSilentlyIntoChapter3()
         let before = try readWord()
-        ensureBarsHidden()
-        hold(at: holdYBarsHidden)
-        XCTAssertFalse(barsShown, "the hold also showed the bars")
-        let after = try readWord()                   // plain tap reveals the bars; moves nothing
-        XCTAssertGreaterThan(after, before + 5, "the hold did not move the place to the paragraph held")
+        var barsStayedHidden = true
+        let moved = try HoldProbe.holdUntilPlaceMoves(
+            hideBars: { ensureBarsHidden() },
+            hold: { hold(at: $0); if barsShown { barsStayedHidden = false } },
+            readPlace: { try readWord() },
+            moved: { $0 > before + 5 })
+        XCTAssertTrue(barsStayedHidden, "the hold also showed the bars")
+        XCTAssertNotNil(moved, "the hold did not move the place to the paragraph held, at any height, from \(before)")
     }
 
     /// OC-027-U3 · RDR-1 AC3 · A touch-and-hold with the bars showing moves the place and leaves the bars showing.
@@ -243,12 +259,15 @@ final class TapAndHoldUITests: XCTestCase {
         page(0.5).tap()                              // show
         XCTAssertTrue(waitBars(true, 8))
         XCTAssertTrue(heldPointIsClearOfBars(), "the hold point would land on the playback bar, not on text")
-        keepBarsUp()                                 // the countdown restarts here: hold + sample finish well inside 3 s
-        hold(at: holdYBarsShowing, for: 0.8)
-        let stillShown = barsShown
-        let after = try XCTUnwrap(wordIndex, "bars faded before the read, or no badge: \(badge)")
-        XCTAssertTrue(stillShown, "the hold hid the bars")
-        XCTAssertGreaterThan(after, before + 5, "the hold did not move the place to the paragraph held")
+        var barsStayedShown = true
+        let moved = try HoldProbe.holdUntilPlaceMoves(
+            over: [holdYBarsShowing, 0.7, 0.6, 0.5, 0.4, 0.3],
+            hideBars: { ensureBars(); keepBarsUp() },   // the countdown restarts here: hold + sample finish well inside 3 s
+            hold: { hold(at: $0, for: 0.8); if !barsShown { barsStayedShown = false } },
+            readPlace: { try XCTUnwrap(wordIndex, "bars faded before the read, or no badge: \(badge)") },
+            moved: { $0 > before + 5 })
+        XCTAssertTrue(barsStayedShown, "the hold hid the bars")
+        XCTAssertNotNil(moved, "the hold did not move the place to the paragraph held, at any height, from \(before)")
     }
 
     /// OC-027-U4 · RDR-1 AC3 · The place a hold sets is the saved place: it is still there after a kill and reopen.

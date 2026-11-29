@@ -253,7 +253,7 @@ final class QAPositionUITests: XCTestCase {
         app.buttons["Play"].firstMatch.tap()
         sleep(3)
         waitForBars()
-        if !nextButton.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); waitForBars() }
+        if !app.barsShown { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); waitForBars() }
         let spoken = try XCTUnwrap(wordIndex, "badge: \(badgeLabel)")
         XCTAssertGreaterThanOrEqual(spoken, saved - 1, "narration started before the restored word (chapter start?)")
         XCTAssertLessThan(spoken, saved + 80, "narration is nowhere near the restored word")
