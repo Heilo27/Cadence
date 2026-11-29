@@ -50,7 +50,6 @@ struct PlaybackBar: View {
                 Button { showSpeed = true } label: {
                     Text(speedLabel).font(.subheadline.weight(.semibold).monospacedDigit())
                         .frame(width: 46, height: Self.minimumTouchTarget)
-                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Reading speed, \(speedLabel)")
 
@@ -81,7 +80,6 @@ struct PlaybackBar: View {
                 Button { showVoice = true } label: {
                     Image(systemName: "waveform").font(.title3)
                         .frame(width: Self.minimumTouchTarget, height: Self.minimumTouchTarget)
-                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Voice: \(session.voiceGender.displayName)")
 
@@ -142,7 +140,6 @@ struct PlaybackBar: View {
         Button(action: action) {
             Image(systemName: system).font(.title2)
                 .frame(width: Self.minimumTouchTarget, height: Self.minimumTouchTarget)
-                .contentShape(Rectangle())
         }
         .accessibilityLabel(label)
     }

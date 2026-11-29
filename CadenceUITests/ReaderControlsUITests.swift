@@ -109,49 +109,67 @@ final class ReaderControlsUITests: XCTestCase {
         }
     }
 
-    func testNextRegistersATapBesideTheGlyph() throws {
+    private func buttonFrame(labelPrefix: String) -> CGRect {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", labelPrefix)).firstMatch.frame
+    }
+
+    private var cornerOffsets: [(CGFloat, CGFloat)] {
+        let reach = minimumTarget / 2 - 1.5
+        return [(reach, reach), (-reach, -reach), (reach, -reach), (-reach, reach)]
+    }
+
+    private func openDialog(prefix: String, title: String, dx: CGFloat, dy: CGFloat) -> Bool {
+        for _ in 0..<3 {
+            showBars()
+            let frame = buttonFrame(labelPrefix: prefix)
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            origin.withOffset(CGVector(dx: frame.midX + dx, dy: frame.midY + dy)).tap()
+            if app.staticTexts[title].waitForExistence(timeout: 3) { return true }
+        }
+        return false
+    }
+
+    private func dismissDialog(title: String) {
+        if app.buttons["Cancel"].exists {
+            app.buttons["Cancel"].tap()
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        }
+        XCTAssertTrue(app.staticTexts[title].waitForNonExistence(timeout: 3), "\(title) dialog did not dismiss")
+    }
+
+    func testNextRegistersATapAtEveryCornerOfItsFrame() throws {
         try openFirstBook()
+        showBars()
         let start = try XCTUnwrap(chapter, "no chapter label")
-        let reach: CGFloat = 18
         var expected = start
-        for (dx, dy) in [(reach, 0), (-reach, 0), (0, reach), (0, -reach)] as [(CGFloat, CGFloat)] {
+        for (dx, dy) in cornerOffsets {
             expected += 1
-            XCTAssertTrue(tapUntilChapter("Next chapter", dx: dx, dy: dy, becomes: expected), "Next tapped \(dx),\(dy) from its centre did nothing: label \(String(describing: chapter))")
+            XCTAssertTrue(tapUntilChapter("Next chapter", dx: dx, dy: dy, becomes: expected, attempts: 1), "Next tapped \(dx),\(dy) from its centre did nothing: label \(String(describing: chapter))")
         }
     }
 
-    func testPreviousRegistersATapBesideTheGlyph() throws {
+    func testPreviousRegistersATapAtEveryCornerOfItsFrame() throws {
         try openFirstBook()
         let before = try XCTUnwrap(chapter, "no chapter label")
-        XCTAssertTrue(tapUntilChapter("Next chapter", becomes: before + 1), "setup Next #1")
-        XCTAssertTrue(tapUntilChapter("Next chapter", becomes: before + 2), "setup Next #2")
-        var expected = before + 2
-        let reach: CGFloat = 18
-        for (dx, dy) in [(reach, 0), (-reach, 0)] as [(CGFloat, CGFloat)] {
+        for step in 1...4 {
+            XCTAssertTrue(tapUntilChapter("Next chapter", becomes: before + step), "setup Next #\(step)")
+        }
+        var expected = before + 4
+        for (dx, dy) in cornerOffsets {
             expected -= 1
-            XCTAssertTrue(tapUntilChapter("Previous chapter", dx: dx, dy: dy, becomes: expected), "Previous tapped \(dx),\(dy) from its centre did nothing: label \(String(describing: chapter))")
+            XCTAssertTrue(tapUntilChapter("Previous chapter", dx: dx, dy: dy, becomes: expected, attempts: 1), "Previous tapped \(dx),\(dy) from its centre did nothing: label \(String(describing: chapter))")
         }
     }
 
-    func testSpeedAndVoiceRegisterATapBesideTheGlyph() throws {
+    func testSpeedAndVoiceRegisterATapAtEveryCornerOfTheirFrames() throws {
         try openFirstBook()
+        showBars()
         for (prefix, title) in [("Reading speed", "Reading Speed"), ("Voice", "Voice")] {
-            var opened = false
-            for _ in 0..<3 where !opened {
-                showBars()
-                let button = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
-                let frame = button.frame
-                let origin = app.coordinate(withNormalizedOffset: .zero)
-                origin.withOffset(CGVector(dx: frame.midX, dy: frame.midY + 18)).tap()
-                opened = app.staticTexts[title].waitForExistence(timeout: 3)
+            for (dx, dy) in cornerOffsets {
+                XCTAssertTrue(openDialog(prefix: prefix, title: title, dx: dx, dy: dy), "\(prefix) tapped \(dx),\(dy) from its centre did nothing\n\(app.debugDescription)")
+                dismissDialog(title: title)
             }
-            XCTAssertTrue(opened, "\(prefix) tapped below its label did nothing\n\(app.debugDescription)")
-            if app.buttons["Cancel"].exists {
-                app.buttons["Cancel"].tap()
-            } else {
-                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
-            }
-            XCTAssertTrue(app.staticTexts[title].waitForNonExistence(timeout: 3), "\(title) dialog did not dismiss")
         }
     }
 }
