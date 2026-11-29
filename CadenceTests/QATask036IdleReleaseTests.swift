@@ -119,6 +119,7 @@ private func make(_ synth: QASynth, idle: Duration = .milliseconds(250),
     c.stallLimit = stall
     c.interruptionRetry = .milliseconds(10)
     c.idleRelease = idle
+    c.maxLookAheadSentences = 3
     let output = QAOutput()
     let engine = PocketSpeechEngine(synthesizer: synth, aligner: nil, output: output, configuration: c)
     let rec = QARecorder()
