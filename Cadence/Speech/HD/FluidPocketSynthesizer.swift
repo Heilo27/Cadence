@@ -51,11 +51,15 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
     private var manager: (any PocketModelHandle)?
     /// What `manager` was loaded with.
     private var loadedPlacement: HDComputePlacement?
-    private var adoptedFromPark = false
+    private var installCount = 0
+    private var adoptedInstall: Int?
     private var parked: (any PocketModelHandle)?
+    private var parkDeadline: ContinuousClock.Instant?
     private var parkTask: Task<Void, Never>?
     private var parkGeneration = 0
-    private var loadTask: Task<Void, Error>?
+    private var loadSequence = 0
+    private var loadTask: (id: Int, task: Task<Void, Error>)?
+    private var cancelledLoads: [Int: Task<Void, Error>] = [:]
     /// What the app wants now; written synchronously by `setPlacement`, read by the actor.
     private nonisolated let wanted = OSAllocatedUnfairLock(initialState: HDComputePlacement.gpu)
 
@@ -112,23 +116,35 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
     /// Loads the models for the wanted placement, once. Concurrent callers share one load.
     func prepare() async throws {
         while manager == nil || loadedPlacement != wanted.withLock({ $0 }) {
-            if let loadTask {
-                try await loadTask.value
+            if let inFlight = loadTask {
+                try await inFlight.task.value
                 continue
             }
             let target = wanted.withLock { $0 }
-            let task = Task { try await self.load(target) }
-            loadTask = task
-            defer { loadTask = nil }
+            loadSequence += 1
+            let id = loadSequence
+            let predecessors = Array(cancelledLoads.values)
+            let task = Task {
+                defer { self.finishLoad(id) }
+                for predecessor in predecessors { _ = await predecessor.result }
+                try Task.checkCancellation()
+                try await self.load(target)
+            }
+            loadTask = (id, task)
             try await task.value
         }
+    }
+
+    private func finishLoad(_ id: Int) {
+        if loadTask?.id == id { loadTask = nil }
+        cancelledLoads[id] = nil
     }
 
     private func load(_ placement: HDComputePlacement) async throws {
         ModelHub.offlineMode = true
         settings.beginAttempt()
         defer { settings.endAttempt() }
-        if placement == .gpu, let revived = takeParked() {
+        if placement == .gpu, let revived = takeParkedIfFresh() {
             install(revived, as: .gpu, adopted: true)
             return
         }
@@ -143,7 +159,8 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
         let previousPlacement = loadedPlacement
         manager = handle
         loadedPlacement = placement
-        adoptedFromPark = adopted
+        installCount += 1
+        adoptedInstall = adopted ? installCount : nil
         guard let previous else { return }
         if previousPlacement == .gpu, placement == .cpuOnly {
             park(previous)
@@ -160,6 +177,7 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
         parkGeneration += 1
         let generation = parkGeneration
         let window = retention
+        parkDeadline = now().advanced(by: window)
         parkTask = Task { [weak self] in
             try? await Task.sleep(for: window)
             guard !Task.isCancelled else { return }
@@ -172,8 +190,19 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
         parkTask?.cancel()
         parkTask = nil
         parkGeneration += 1
+        parkDeadline = nil
         defer { parked = nil }
         return parked
+    }
+
+    private func takeParkedIfFresh() -> (any PocketModelHandle)? {
+        let deadline = parkDeadline
+        guard let handle = takeParked() else { return nil }
+        if let deadline, now() >= deadline {
+            Task { await handle.cleanup() }
+            return nil
+        }
+        return handle
     }
 
     private func expireParked(_ generation: Int) async {
@@ -197,7 +226,8 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
         var revivalRetried = false
         while true {
             guard let manager, let usedPlacement = loadedPlacement else { throw HDSynthesisError.notPrepared }
-            let revived = adoptedFromPark
+            let installed = installCount
+            let revived = adoptedInstall == installed
             settings.beginAttempt()
             defer { settings.endAttempt() }
             attempts += 1
@@ -210,7 +240,7 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
                     continue
                 }
                 settings.recordHealthyBackgroundSynthesis()
-                adoptedFromPark = false
+                if adoptedInstall == installed { adoptedInstall = nil }
                 return samples
             } catch {
                 if revived, !revivalRetried, usedPlacement == .gpu, wanted.withLock({ $0 }) == .gpu {
@@ -231,7 +261,7 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
         let previous = manager
         manager = nil
         loadedPlacement = nil
-        adoptedFromPark = false
+        adoptedInstall = nil
         await previous?.cleanup()
     }
 
@@ -240,8 +270,11 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
         let held = takeParked()
         manager = nil
         loadedPlacement = nil
-        adoptedFromPark = false
-        loadTask?.cancel()
+        adoptedInstall = nil
+        if let inFlight = loadTask {
+            inFlight.task.cancel()
+            cancelledLoads[inFlight.id] = inFlight.task
+        }
         loadTask = nil
         await previous?.cleanup()
         await held?.cleanup()

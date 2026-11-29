@@ -150,10 +150,11 @@ struct HDPrepareRaceTests {
         await first.entered.wait()
         await synth.shutdown()
         let b = Task { try? await synth.prepare() }
-        await second.entered.wait()
+        try? await Task.sleep(for: .milliseconds(100))
 
         first.release.open()
         await a.value
+        await second.entered.wait()
         let c = Task { try? await synth.prepare() }
         try? await Task.sleep(for: .milliseconds(300))
         #expect(loader.calls.count == 2)

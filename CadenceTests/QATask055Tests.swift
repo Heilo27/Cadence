@@ -373,7 +373,7 @@ struct QATask055RaceTests {
         return ledger
     }
 
-    @Test(.disabled("prepare() livelocks when wanted changes during a load: see TASK-055 QA note"), arguments: [UInt64(1), 2, 3, 4])
+    @Test(arguments: [UInt64(1), 2, 3, 4])
     func shortRetentionRaceLeavesNothingLeakedDoubleFreedOrUsedAfterFree(seed: UInt64) async {
         let ledger = await fuzz(retention: .milliseconds(4), seed: seed, workers: 6, steps: 120)
         #expect(ledger.read { $0.resident } == 0)
@@ -383,7 +383,7 @@ struct QATask055RaceTests {
         #expect(ledger.read { $0.maxResident } <= 4)
     }
 
-    @Test(.disabled("prepare() livelocks when wanted changes during a load: see TASK-055 QA note"), arguments: [UInt64(11), 12, 13, 14])
+    @Test(arguments: [UInt64(11), 12, 13, 14])
     func longRetentionRaceLeavesNothingLeakedDoubleFreedOrUsedAfterFree(seed: UInt64) async {
         let ledger = await fuzz(retention: .seconds(120), seed: seed, workers: 6, steps: 120)
         #expect(ledger.read { $0.resident } == 0)
