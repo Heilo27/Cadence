@@ -828,20 +828,13 @@ struct QAMigrationSessionTests {
 // MARK: - The seven real books (read-only)
 
 struct QARealBooksTests {
-    private static func books() -> [URL] {
-        let home = ProcessInfo.processInfo.environment["SIMULATOR_HOST_HOME"] ?? NSHomeDirectory()
-        let dir = URL(fileURLWithPath: home).appendingPathComponent("Documents/Development/Playwrite/the-second-time/final/epub")
-        return ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
-            .filter { $0.pathExtension == "epub" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-    }
-
     // OC AC1/AC2/AC7 on real data. New text has no leaked CSS, raw entities or tags; every sampled
     // legacy position of a surviving chapter lands on the same word (or the chapter start for leaked
     // head words). Sampling is dense (every 11th word of every chapter).
-    @Test func realBooksAreCleanAndKeepEveryPlace() throws {
-        let all = Self.books()
-        guard !all.isEmpty else { return }
-        #expect(all.count == 7)
+    @Test(.enabled(if: BookCorpus.present))
+    func realBooksAreCleanAndKeepEveryPlace() throws {
+        let all = BookCorpus.epubs
+        #expect(all.count == BookCorpus.expectedBookCount)
         let leak = try NSRegularExpression(pattern: #"@font-face|font-family\s*:|margin\s*:|text-indent\s*:|</?[a-zA-Z][a-zA-Z0-9]*[ >/]|&[A-Za-z]{2,10};|&#x?[0-9A-Fa-f]+;"#)
         for url in all {
             let legacy = LegacyExtraction.chapters(url: url)
@@ -855,10 +848,11 @@ struct QARealBooksTests {
                 }
             }
             let newSources = Set(new.map(\.sourceID))
+            let mapper = PositionMigration.Mapper(legacy: legacy, new: new)
             var checked = 0, same = 0, headWord = 0, dropped = 0, wrong = 0
             for (c, chapter) in legacy.enumerated() {
                 for w in stride(from: 0, to: chapter.words.count, by: 11) {
-                    let moved = PositionMigration.map(QPos(chapter: c, word: w), legacy: legacy, new: new)
+                    let moved = mapper.map(QPos(chapter: c, word: w))
                     checked += 1
                     let landed = new.indices.contains(moved.chapter) && new[moved.chapter].words.indices.contains(moved.word)
                     if landed, PositionMigration.normalize(new[moved.chapter].words[moved.word]) == PositionMigration.normalize(chapter.words[w]) {

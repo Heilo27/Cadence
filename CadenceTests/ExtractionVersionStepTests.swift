@@ -179,19 +179,10 @@ struct ExtractionVersionStepEndToEndTests {
     }
 
     /// The seven real books, read-only: places sampled in the v2 text land on the same word of the v3 text.
-    @Test func realBooksKeepTheirPlaceFromV2() throws {
-        let home = ProcessInfo.processInfo.environment["SIMULATOR_HOST_HOME"] ?? NSHomeDirectory()
-        let dir = URL(fileURLWithPath: home)
-            .appendingPathComponent("Documents/Development/Playwrite/the-second-time/final/epub")
-        let books = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
-            .filter { $0.pathExtension == "epub" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-        // Missing books must fail loudly: a silent return here once let this check pass on a machine
-        // that could not see them.
-        guard !books.isEmpty else {
-            Issue.record("the seven real books are missing from \(dir.path): this check cannot run")
-            return
-        }
-        #expect(books.count == 7, "expected the seven real books, found \(books.count)")
+    @Test(.enabled(if: BookCorpus.present))
+    func realBooksKeepTheirPlaceFromV2() throws {
+        let books = BookCorpus.epubs
+        #expect(books.count == BookCorpus.expectedBookCount, "expected the real books, found \(books.count)")
 
         var report: [String] = []
         for url in books {

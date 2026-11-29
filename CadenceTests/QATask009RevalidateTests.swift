@@ -9,16 +9,36 @@ import Foundation
 
 /// The seven "Second Time" epubs, read-only. Absent (CI, another machine) -> the real-book test is skipped, not passed.
 enum BookCorpus {
+    static let expectedBookCount = 7
+    static let expectedChapterCount = 308
+
     static let dir: URL? = {
         let home = ProcessInfo.processInfo.environment["SIMULATOR_HOST_HOME"] ?? NSHomeDirectory()
         return URL(fileURLWithPath: home).appendingPathComponent("Documents/Development/Playwrite/the-second-time/final/epub")
     }()
-    static let epubs: [URL] = {
-        guard let dir else { return [] }
-        return ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
+
+    static func epubs(in dir: URL) -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.pathExtension == "epub" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-    }()
+    }
+
+    static let epubs: [URL] = dir.map { epubs(in: $0) } ?? []
     static let present = !epubs.isEmpty
+}
+
+struct BookCorpusTests {
+    @Test func aMissingFolderIsAnEmptyCorpusNotAFailure() {
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent("no-such-corpus-\(UUID().uuidString)")
+        #expect(BookCorpus.epubs(in: missing).isEmpty)
+    }
+
+    @Test func onlyEpubsAreListedInNameOrder() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("corpus-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for name in ["b.epub", "notes.txt", "a.epub"] { try Data().write(to: dir.appendingPathComponent(name)) }
+        #expect(BookCorpus.epubs(in: dir).map(\.lastPathComponent) == ["a.epub", "b.epub"])
+    }
 }
 
 /// Gap-by-gap comparison, by character position (not by the chunker's token bookkeeping), of "the chunker cuts
