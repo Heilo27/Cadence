@@ -494,4 +494,116 @@ struct QATask036IdleReleaseTests {
         await sleep(200)
         #expect(synth.count("shutdown-begin") == 0)
     }
+
+
+    @Test func resumingInsideTheInitialPrepareAfterTheDelayExpiredKeepsTheModelsAndNeverReloads() async {
+        let synth = QASynth()
+        synth.prepareDelay = .milliseconds(300)
+        let (engine, rec, _) = make(synth, idle: .milliseconds(50))
+        say(engine)
+        #expect(await waitUntil { synth.count("prepare-begin") == 1 })
+        engine.pause()
+        await sleep(150)
+        engine.resume()
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(rec.words == allWords, "\(rec.words)")
+        #expect(rec.failures.isEmpty)
+        #expect(synth.count("shutdown-begin") == 0)
+        #expect(synth.prepareCalls == 1)
+        #expect(synth.count("synth-NOT-LOADED") == 0)
+    }
+
+    @Test func stoppingInsideThePrepareAfterTheDelayExpiredNeverReleasesTheNextReading() async {
+        let synth = QASynth()
+        synth.prepareDelay = .milliseconds(250)
+        let (engine, rec, _) = make(synth, idle: .milliseconds(50))
+        say(engine)
+        #expect(await waitUntil { synth.count("prepare-begin") == 1 })
+        engine.pause()
+        await sleep(120)
+        engine.stop()
+        #expect(await waitUntil { synth.count("prepare-end") == 1 })
+        await sleep(200)
+        #expect(synth.count("shutdown-begin") == 0)
+        #expect(rec.words.isEmpty)
+        synth.prepareDelay = .zero
+        say(engine, shortChapter)
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(rec.words == [0, 1, 2, 3], "\(rec.words)")
+        #expect(rec.failures.isEmpty)
+        #expect(synth.count("shutdown-begin") == 0)
+        #expect(synth.count("synth-NOT-LOADED") == 0)
+    }
+
+    @Test func repeatedPauseResumeCyclesInsideTheInitialPrepareNeverReleaseOrReload() async {
+        let synth = QASynth()
+        synth.prepareDelay = .milliseconds(700)
+        let (engine, rec, _) = make(synth, idle: .milliseconds(50))
+        say(engine)
+        #expect(await waitUntil { synth.count("prepare-begin") == 1 })
+        for _ in 0..<5 {
+            engine.pause()
+            await sleep(90)
+            engine.resume()
+            await sleep(10)
+        }
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(rec.words == allWords, "\(rec.words)")
+        #expect(rec.failures.isEmpty)
+        #expect(synth.count("shutdown-begin") == 0)
+        #expect(synth.prepareCalls == 1)
+    }
+
+    @Test func releaseAtTheEndOfTheInitialPrepareSynthesizesNothingWhilePausedAndReloadsExactlyOncePerRelease() async {
+        let synth = QASynth()
+        synth.prepareDelay = .milliseconds(250)
+        let (engine, rec, _) = make(synth, idle: .milliseconds(50))
+        say(engine)
+        #expect(await waitUntil { synth.count("prepare-begin") == 1 })
+        engine.pause()
+        #expect(await waitUntil { synth.count("shutdown-end") == 1 })
+        await sleep(300)
+        #expect(synth.events.filter { $0.hasPrefix("synth-begin:") }.isEmpty, "\(synth.events)")
+        #expect(rec.words.isEmpty)
+        engine.resume()
+        #expect(await waitUntil { synth.prepareCalls == 2 })
+        #expect(await waitUntil { rec.words.count >= 6 })
+        engine.pause()
+        let atSecondPause = rec.words
+        #expect(await waitUntil { synth.count("shutdown-end") == 2 })
+        let began = synth.events.filter { $0.hasPrefix("synth-begin:") }.count
+        await sleep(300)
+        #expect(synth.events.filter { $0.hasPrefix("synth-begin:") }.count == began)
+        #expect(rec.words == atSecondPause)
+        engine.resume()
+        #expect(await waitUntil { rec.finished == 1 })
+        #expect(rec.words == allWords, "\(rec.words)")
+        #expect(rec.failures.isEmpty)
+        #expect(synth.prepareCalls == 3)
+        #expect(synth.count("shutdown-begin") == 2)
+        #expect(synth.count("synth-NOT-LOADED") == 0)
+        #expect(overlapViolations(synth.events).isEmpty)
+    }
+
+    @Test func resumingAtEveryOffsetAroundTheEndOfTheInitialPrepareReloadsOncePerReleaseAndReadsEveryWordOnce() async {
+        for offset in [150, 220, 245, 255, 280, 400] {
+            let synth = QASynth()
+            synth.prepareDelay = .milliseconds(250)
+            let (engine, rec, _) = make(synth, idle: .milliseconds(50))
+            say(engine)
+            #expect(await waitUntil { synth.count("prepare-begin") == 1 })
+            engine.pause()
+            await sleep(offset)
+            engine.resume()
+            #expect(await waitUntil { rec.finished == 1 }, "offset \(offset)")
+            #expect(rec.words == allWords, "offset \(offset): \(rec.words)")
+            #expect(rec.failures.isEmpty, "offset \(offset)")
+            let releases = synth.count("shutdown-begin")
+            #expect(releases <= 1, "offset \(offset)")
+            #expect(synth.prepareCalls == 1 + releases, "offset \(offset): \(synth.events)")
+            #expect(synth.count("synth-NOT-LOADED") == 0, "offset \(offset)")
+            #expect(synth.count("synth-LOST-MODELS") == 0, "offset \(offset)")
+            #expect(overlapViolations(synth.events).isEmpty, "offset \(offset)")
+        }
+    }
 }
