@@ -29,6 +29,8 @@ private final class QALedger: @unchecked Sendable {
         var synthesisCalls: [Int: Int] = [:]
         var weakHandles: [QAWeakHandle] = []
         var loadYields = 0
+        var heldEntryIDs: Set<Int> = []
+        var entryCalls: [Int: Int] = [:]
     }
 
     private let lock = OSAllocatedUnfairLock(initialState: State())
@@ -77,6 +79,13 @@ private final class QALedger: @unchecked Sendable {
             return s.failSynthesisIDs.contains(id)
         }
     }
+    fileprivate func noteEntry(id: Int) {
+        lock.withLock { $0.entryCalls[id, default: 0] += 1 }
+    }
+    fileprivate func isHeld(_ id: Int) -> Bool { lock.withLock { $0.heldEntryIDs.contains(id) } }
+    func entryCount(_ id: Int) -> Int { read { $0.entryCalls[id] ?? 0 } }
+    func hold(_ id: Int) { configure { $0.heldEntryIDs.insert(id) } }
+    func release(_ id: Int) { configure { $0.heldEntryIDs.remove(id) } }
     fileprivate func noteDoubleCleanup() { lock.withLock { $0.doubleCleanup += 1 } }
     fileprivate func noteDeinit(_ placement: HDComputePlacement) {
         lock.withLock { s in
@@ -101,6 +110,8 @@ private final class QAHandle: PocketModelHandle, @unchecked Sendable {
     var cleaned: Bool { cleanedFlag.withLock { $0 } }
 
     func synthesizeSamples(text: String, voice: String) async throws -> [Float] {
+        ledger.noteEntry(id: id)
+        while ledger.isHeld(id) { try? await Task.sleep(for: .milliseconds(5)) }
         if ledger.noteSynthesis(id: id, afterCleanup: cleaned) { throw QAError.synthesisFailed(id) }
         await Task.yield()
         return [Float(id)]
@@ -330,6 +341,64 @@ struct QATask055RetryTests {
         let samples = try await synth.synthesize(text: "x", voice: "caro_davy")
         #expect(samples.count == 1)
         #expect(ledger.gpuLoads() == 1)
+        await synth.shutdown()
+    }
+}
+
+struct QATask055InFlightTests {
+
+    @Test func shutdownWhileASentenceIsHeadedForTheModelsDoesNotFreeThemUnderIt() async throws {
+        let ledger = QALedger()
+        let (synth, cleanup) = makeSynth(ledger, retention: .seconds(120)); defer { cleanup() }
+        try await synth.prepare()
+        ledger.hold(1)
+        let sentence = Task { try await synth.synthesize(text: "x", voice: "caro_davy") }
+        #expect(await eventually { ledger.entryCount(1) == 1 })
+        await synth.shutdown()
+        #expect(ledger.wasCleaned(1) == false)
+        ledger.release(1)
+        #expect(try await sentence.value == [1])
+        #expect(ledger.read { $0.useAfterCleanup } == 0)
+        #expect(await eventually { !ledger.isAlive(1) })
+        #expect(ledger.read { $0.doubleCleanup } == 0)
+    }
+
+    @Test func replacingTheCurrentModelsWhileASentenceIsHeadedForThemDoesNotFreeThemUnderIt() async throws {
+        let ledger = QALedger()
+        let (synth, cleanup) = makeSynth(ledger, retention: .seconds(120)); defer { cleanup() }
+        try await synth.prepare()
+        try await move(synth, to: .cpuOnly)
+        ledger.hold(2)
+        let sentence = Task { try await synth.synthesize(text: "x", voice: "caro_davy") }
+        #expect(await eventually { ledger.entryCount(2) == 1 })
+        try await move(synth, to: .gpu)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(ledger.wasCleaned(2) == false)
+        ledger.release(2)
+        #expect(try await sentence.value == [2])
+        #expect(ledger.read { $0.useAfterCleanup } == 0)
+        #expect(await eventually { !ledger.isAlive(2) })
+        #expect(ledger.isAlive(1))
+        #expect(ledger.read { $0.doubleCleanup } == 0)
+        await synth.shutdown()
+    }
+
+    @Test func releasingTheParkedModelsWhileASentenceIsStillHeadedForThemDoesNotFreeThemUnderIt() async throws {
+        let ledger = QALedger()
+        let (synth, cleanup) = makeSynth(ledger, retention: .seconds(120)); defer { cleanup() }
+        try await synth.prepare()
+        ledger.hold(1)
+        let sentence = Task { try await synth.synthesize(text: "x", voice: "caro_davy") }
+        #expect(await eventually { ledger.entryCount(1) == 1 })
+        synth.setPlacement(.cpuOnly)
+        try await synth.prepare()
+        await synth.releaseParkedModels()
+        #expect(ledger.wasCleaned(1) == false)
+        ledger.release(1)
+        _ = try await sentence.value
+        #expect(ledger.read { $0.useAfterCleanup } == 0)
+        #expect(await eventually { !ledger.isAlive(1) })
+        #expect(ledger.read { $0.doubleCleanup } == 0)
         await synth.shutdown()
     }
 }

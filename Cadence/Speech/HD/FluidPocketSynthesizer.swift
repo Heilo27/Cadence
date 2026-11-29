@@ -25,6 +25,15 @@ extension PocketTtsManager: PocketModelHandle {
     }
 }
 
+private final class HDModelSlot {
+    let handle: any PocketModelHandle
+    var leases = 0
+    var retired = false
+    var cleaned = false
+
+    init(_ handle: any PocketModelHandle) { self.handle = handle }
+}
+
 typealias PocketModelLoader = @Sendable (HDComputePlacement) async throws -> any PocketModelHandle
 
 /// Kyutai Pocket TTS through FluidAudio's Core ML pipeline.
@@ -48,12 +57,12 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
     private let loader: PocketModelLoader
     private let retention: Duration
     private let now: @Sendable () -> ContinuousClock.Instant
-    private var manager: (any PocketModelHandle)?
+    private var manager: HDModelSlot?
     /// What `manager` was loaded with.
     private var loadedPlacement: HDComputePlacement?
     private var installCount = 0
     private var adoptedInstall: Int?
-    private var parked: (any PocketModelHandle)?
+    private var parked: HDModelSlot?
     private var parkDeadline: ContinuousClock.Instant?
     private var parkTask: Task<Void, Never>?
     private var parkGeneration = 0
@@ -151,10 +160,10 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
         let m = try await loader(placement)
         // Shut down while loading: drop what just loaded instead of resurrecting the manager.
         if Task.isCancelled { await m.cleanup(); throw CancellationError() }
-        install(m, as: placement, adopted: false)
+        install(HDModelSlot(m), as: placement, adopted: false)
     }
 
-    private func install(_ handle: any PocketModelHandle, as placement: HDComputePlacement, adopted: Bool) {
+    private func install(_ handle: HDModelSlot, as placement: HDComputePlacement, adopted: Bool) {
         let previous = manager
         let previousPlacement = loadedPlacement
         manager = handle
@@ -165,12 +174,29 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
         if previousPlacement == .gpu, placement == .cpuOnly {
             park(previous)
         } else {
-            Task { await previous.cleanup() }
+            Task { await retire(previous) }
         }
     }
 
-    private func park(_ handle: any PocketModelHandle) {
-        guard retention > .zero else { Task { await handle.cleanup() }; return }
+    private func retire(_ slot: HDModelSlot) async {
+        slot.retired = true
+        guard slot.leases == 0 else { return }
+        await finalize(slot)
+    }
+
+    private func finalize(_ slot: HDModelSlot) async {
+        guard !slot.cleaned else { return }
+        slot.cleaned = true
+        await slot.handle.cleanup()
+    }
+
+    private func endLease(_ slot: HDModelSlot) {
+        slot.leases -= 1
+        if slot.retired, slot.leases == 0 { Task { await finalize(slot) } }
+    }
+
+    private func park(_ handle: HDModelSlot) {
+        guard retention > .zero else { Task { await retire(handle) }; return }
         parkTask?.cancel()
         let stale = parked
         parked = handle
@@ -183,10 +209,10 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
             guard !Task.isCancelled else { return }
             await self?.expireParked(generation)
         }
-        if let stale { Task { await stale.cleanup() } }
+        if let stale { Task { await retire(stale) } }
     }
 
-    private func takeParked() -> (any PocketModelHandle)? {
+    private func takeParked() -> HDModelSlot? {
         parkTask?.cancel()
         parkTask = nil
         parkGeneration += 1
@@ -195,11 +221,11 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
         return parked
     }
 
-    private func takeParkedIfFresh() -> (any PocketModelHandle)? {
+    private func takeParkedIfFresh() -> HDModelSlot? {
         let deadline = parkDeadline
         guard let handle = takeParked() else { return nil }
         if let deadline, now() >= deadline {
-            Task { await handle.cleanup() }
+            Task { await retire(handle) }
             return nil
         }
         return handle
@@ -207,11 +233,17 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
 
     private func expireParked(_ generation: Int) async {
         guard generation == parkGeneration, let handle = takeParked() else { return }
-        await handle.cleanup()
+        await retire(handle)
     }
 
     func releaseParkedModels() async {
-        if let handle = takeParked() { await handle.cleanup() }
+        if let handle = takeParked() { await retire(handle) }
+    }
+
+    private func perform(on slot: HDModelSlot, text: String, voice: String) async throws -> [Float] {
+        slot.leases += 1
+        defer { endLease(slot) }
+        return try await slot.handle.synthesizeSamples(text: text, voice: voice)
     }
 
     func synthesize(text: String, voice: String) async throws -> [Float] {
@@ -232,7 +264,7 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
             defer { settings.endAttempt() }
             attempts += 1
             do {
-                let samples = try await manager.synthesizeSamples(text: text, voice: voice)
+                let samples = try await perform(on: manager, text: text, voice: voice)
                 // The app went to the background while this ran on the GPU: that work may have been
                 // discarded as "complete" (garbage or silence). Do it again on the CPU, once.
                 if HDComputePlacement.shouldRedoOnCPU(ranOn: usedPlacement, wanted: wanted.withLock({ $0 }), attempt: attempts) {
@@ -262,7 +294,7 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
         manager = nil
         loadedPlacement = nil
         adoptedInstall = nil
-        await previous?.cleanup()
+        if let previous { await retire(previous) }
     }
 
     func shutdown() async {
@@ -276,7 +308,7 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
             cancelledLoads[inFlight.id] = inFlight.task
         }
         loadTask = nil
-        await previous?.cleanup()
-        await held?.cleanup()
+        if let previous { await retire(previous) }
+        if let held { await retire(held) }
     }
 }
