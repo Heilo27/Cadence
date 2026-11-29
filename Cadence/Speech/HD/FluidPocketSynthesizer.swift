@@ -296,6 +296,7 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
             loadedPlacement = nil
             adoptedInstall = nil
         }
+        if parked === slot { _ = takeParked() }
         await retire(slot)
     }
 
