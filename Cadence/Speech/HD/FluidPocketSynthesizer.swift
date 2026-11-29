@@ -14,6 +14,19 @@ enum HDSynthesisError: Error, CustomStringConvertible {
     }
 }
 
+protocol PocketModelHandle: Sendable {
+    func synthesizeSamples(text: String, voice: String) async throws -> [Float]
+    func cleanup() async
+}
+
+extension PocketTtsManager: PocketModelHandle {
+    func synthesizeSamples(text: String, voice: String) async throws -> [Float] {
+        try await synthesizeDetailed(text: text, voice: voice).samples
+    }
+}
+
+typealias PocketModelLoader = @Sendable (HDComputePlacement) async throws -> any PocketModelHandle
+
 /// Kyutai Pocket TTS through FluidAudio's Core ML pipeline.
 ///
 /// Configuration is fixed by on-device findings, not preference: fp16 weights,
@@ -31,9 +44,10 @@ enum HDSynthesisError: Error, CustomStringConvertible {
 actor FluidPocketSynthesizer: PocketSynthesizing {
     nonisolated let sampleRate: Double = Double(PocketTtsConstants.audioSampleRate)
 
-    private let directory: URL
     private let settings: HDVoiceSettings
-    private var manager: PocketTtsManager?
+    private let loader: PocketModelLoader
+    private let retention: Duration
+    private var manager: (any PocketModelHandle)?
     /// What `manager` was loaded with.
     private var loadedPlacement: HDComputePlacement?
     private var loadTask: Task<Void, Error>?
@@ -47,9 +61,28 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
         }
     }
 
-    init(directory: URL, settings: HDVoiceSettings = HDVoiceSettings()) {
-        self.directory = directory
+    static let gpuRetention: Duration = .seconds(180)
+
+    static func fluidLoader(directory: URL) -> PocketModelLoader {
+        { placement in
+            let m = PocketTtsManager(
+                defaultVoice: HDVoiceSettings.allowedVoices[0],
+                language: .english,
+                directory: directory,
+                precision: .fp16,
+                placement: .gpu,
+                computeUnits: computeUnits(for: placement)
+            )
+            try await m.initialize()
+            return m
+        }
+    }
+
+    init(directory: URL, settings: HDVoiceSettings = HDVoiceSettings(),
+         retention: Duration = FluidPocketSynthesizer.gpuRetention, loader: PocketModelLoader? = nil) {
         self.settings = settings
+        self.retention = retention
+        self.loader = loader ?? Self.fluidLoader(directory: directory)
     }
 
     nonisolated func setPlacement(_ placement: HDComputePlacement) {
@@ -88,15 +121,7 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
         ModelHub.offlineMode = true
         settings.beginAttempt()
         defer { settings.endAttempt() }
-        let m = PocketTtsManager(
-            defaultVoice: HDVoiceSettings.allowedVoices[0],
-            language: .english,
-            directory: directory,
-            precision: .fp16,
-            placement: .gpu,
-            computeUnits: Self.computeUnits(for: placement)
-        )
-        try await m.initialize()
+        let m = try await loader(placement)
         // Shut down while loading: drop what just loaded instead of resurrecting the manager.
         if Task.isCancelled { await m.cleanup(); throw CancellationError() }
         let previous = manager
@@ -121,7 +146,7 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
             defer { settings.endAttempt() }
             attempts += 1
             do {
-                let result = try await manager.synthesizeDetailed(text: text, voice: voice)
+                let samples = try await manager.synthesizeSamples(text: text, voice: voice)
                 // The app went to the background while this ran on the GPU: that work may have been
                 // discarded as "complete" (garbage or silence). Do it again on the CPU, once.
                 if HDComputePlacement.shouldRedoOnCPU(ranOn: usedPlacement, wanted: wanted.withLock({ $0 }), attempt: attempts) {
@@ -129,7 +154,7 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
                     continue
                 }
                 settings.recordHealthyBackgroundSynthesis()
-                return result.samples
+                return samples
             } catch {
                 guard HDComputePlacement.shouldRedoOnCPU(ranOn: usedPlacement, wanted: wanted.withLock({ $0 }), attempt: attempts) else { throw error }
                 Log.speech.error("HD GPU synthesis failed in background, retrying on CPU: \(error.localizedDescription, privacy: .public)")
@@ -137,6 +162,8 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
             }
         }
     }
+
+    func releaseParkedModels() async {}
 
     func shutdown() async {
         let previous = manager
