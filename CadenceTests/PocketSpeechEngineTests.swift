@@ -787,6 +787,7 @@ extension PocketSpeechEngineTests {
     private func idleConfig(_ delay: Duration = .milliseconds(80)) -> PocketSpeechEngine.Configuration {
         var c = fastConfig()
         c.idleRelease = delay
+        c.maxLookAheadSentences = 3
         return c
     }
 
