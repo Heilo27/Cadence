@@ -486,7 +486,8 @@ struct QAT10SessionTests {
 
     private func session(_ env: Env, readOnly: Bool = false) -> ReadingSession {
         ReadingSession(book: env.book, context: env.context,
-                       library: LibraryStore(access: LibraryWriteAccess(isReadOnly: readOnly)))
+                       library: LibraryStore(access: LibraryWriteAccess(isReadOnly: readOnly)),
+                       appleEngine: QuietAudio.appleEngine())
     }
 
     // The fixture must actually make the three extractors disagree; otherwise every other test here

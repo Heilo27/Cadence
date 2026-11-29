@@ -542,6 +542,6 @@ struct QAVoiceOrderingTests {
     /// OC-VO-07. toggle default is OFF (no dialogue voice, no scans), engine unchanged.
     /// Red if: the default flips on or the engine defaults to a dialogue voice.
     @Test func dialogueVoiceDefaultsOff() {
-        #expect(AppleSpeechEngine().dialogueVoice == nil)
+        #expect(QuietAudio.appleEngine().dialogueVoice == nil)
     }
 }

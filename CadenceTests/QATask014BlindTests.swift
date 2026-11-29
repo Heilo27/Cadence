@@ -62,9 +62,8 @@ private func qaSettle() async { try? await Task.sleep(for: .milliseconds(120)) }
 @MainActor
 private func qaEngine() -> (engine: AppleSpeechEngine, backend: QAFakeBackend) {
     let backend = QAFakeBackend()
-    let engine = AppleSpeechEngine()
-    engine.sessionControl = .init(activate: {}, deactivate: {})
-    engine.keepAlive = NarrationKeepAlive(backend: backend, center: NotificationCenter())
+    let engine = AppleSpeechEngine(synth: QuietSynth(), sessionControl: QuietAudio.noSession,
+                                   keepAlive: NarrationKeepAlive(backend: backend, center: NotificationCenter()))
     return (engine, backend)
 }
 

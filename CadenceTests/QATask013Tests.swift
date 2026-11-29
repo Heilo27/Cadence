@@ -582,7 +582,7 @@ struct QATask013SwitchTests {
         let book = Book(title: "Wire", author: "A", storedFilename: "qa13-wire.epub")
         container.mainContext.insert(book)
         let library = LibraryStore()
-        let session = ReadingSession(book: book, context: container.mainContext, library: library)
+        let session = ReadingSession(book: book, context: container.mainContext, library: library, appleEngine: QuietAudio.appleEngine())
         let enricher = try #require(session.appleEngine.enricher)
         defer { library.prosodyPass.setPreparationEnabled(true) }
 

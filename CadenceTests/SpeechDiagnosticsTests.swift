@@ -48,8 +48,8 @@ struct SpeechDiagnosticsTests {
     /// The Apple engine should actually begin speaking real text and report word
     /// boundaries — this is what drives the highlight. We wait briefly for the
     /// first willSpeakRange callback.
-    @Test func appleEngineEmitsWordCallbacks() async {
-        let engine = AppleSpeechEngine()
+    @Test(.realAudio) func appleEngineEmitsWordCallbacks() async {
+        let engine = QuietAudio.appleEngine(synth: AVSpeechSynthesizer())
         let text = "The quick brown fox jumps over the lazy dog."
         let tokens = Tokenizer.tokenize(text)
 
@@ -70,8 +70,8 @@ struct SpeechDiagnosticsTests {
 
     /// Pause must actually STOP progress. Regression guard for "hit pause but it
     /// kept reading": after pause, word callbacks must stop advancing.
-    @Test func pauseStopsWordProgress() async {
-        let engine = AppleSpeechEngine()
+    @Test(.realAudio) func pauseStopsWordProgress() async {
+        let engine = QuietAudio.appleEngine(synth: AVSpeechSynthesizer())
         // Multiple sentences so the streaming queue has look-ahead utterances —
         // the exact condition where a queued utterance could roll on past pause.
         let text = "One two three four five. Six seven eight nine ten. " +
@@ -102,8 +102,8 @@ struct SpeechDiagnosticsTests {
 
     /// The Apple engine must fire onDidBeginAudio when it starts speaking — this
     /// is what clears the "preparing" spinner and flips the reader to .playing.
-    @Test func appleEngineFiresDidBeginAudio() async {
-        let engine = AppleSpeechEngine()
+    @Test(.realAudio) func appleEngineFiresDidBeginAudio() async {
+        let engine = QuietAudio.appleEngine(synth: AVSpeechSynthesizer())
         let text = "Hello world."
         let tokens = Tokenizer.tokenize(text)
 

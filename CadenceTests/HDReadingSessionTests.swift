@@ -90,7 +90,7 @@ struct HDReadingSessionTests {
             session = ReadingSession(book: book, context: context, library: library,
                                      notificationCenter: notificationCenter, hdStore: store,
                                      hdSettings: settings, hdDownloader: downloader,
-                                     hdEngineFactory: factory)
+                                     hdEngineFactory: factory, appleEngine: QuietAudio.appleEngine())
         }
 
         func loadAndPickBigChapter() async throws {
@@ -166,7 +166,8 @@ struct HDReadingSessionTests {
 
         // a persisted notice is what a new session shows
         let reopened = ReadingSession(book: env.session.book, context: ModelContext(env.container), library: LibraryStore(),
-                                      hdStore: env.session.hdStore, hdSettings: env.settings, hdDownloader: env.downloader)
+                                      hdStore: env.session.hdStore, hdSettings: env.settings, hdDownloader: env.downloader,
+                                      appleEngine: QuietAudio.appleEngine())
         #expect(reopened.hdNotice == notice)
 
         // no HD retry in the same session

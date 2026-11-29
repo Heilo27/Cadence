@@ -215,7 +215,7 @@ struct QARealSynthHighlightTests {
     /// reported range that maps to a word covers that word's own text, and mapped indices
     /// never move backwards.
     /// Red if: the map reads ranges against the tag-free text (maps a few words ahead).
-    @Test func rangesLandOnTheirOwnWordsForNonASCIIText() async throws {
+    @Test(.realAudio) func rangesLandOnTheirOwnWordsForNonASCIIText() async throws {
         try #require(SpeechTuning.resolveVoice(for: .female) != nil, "no voice on this platform")
         let body = "Caf\u{00E9} owners don\u{2019}t stop \u{2014} really\u{2026} \u{201C}Dr. Who\u{201D} said hello today"
         let built = SpeechTuning.build(ssml: "<speak>\(body)</speak>", gender: .female, rateMultiplier: 2.0,

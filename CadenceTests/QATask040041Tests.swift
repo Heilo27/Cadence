@@ -102,7 +102,7 @@ struct QATask041PathTests {
     func savedBookRateRestoresOnAStep(saved: Double, expected: Double) async throws {
         let (container, book, epub) = try Self.makeBook(progress: ReadingProgress(speechRate: saved, voiceGender: "female"))
         defer { try? FileManager.default.removeItem(at: epub) }
-        let s = ReadingSession(book: book, context: book.modelContext ?? ModelContext(container), library: LibraryStore())
+        let s = ReadingSession(book: book, context: book.modelContext ?? ModelContext(container), library: LibraryStore(), appleEngine: QuietAudio.appleEngine())
         #expect(s.speechRate == expected, "saved \(saved)")
     }
 
@@ -112,7 +112,7 @@ struct QATask041PathTests {
             UserDefaults.standard.set(stored, forKey: "defaultSpeechRate")
             let (container, book, epub) = try Self.makeBook(progress: nil)
             defer { try? FileManager.default.removeItem(at: epub) }
-            let s = ReadingSession(book: book, context: book.modelContext ?? ModelContext(container), library: LibraryStore())
+            let s = ReadingSession(book: book, context: book.modelContext ?? ModelContext(container), library: LibraryStore(), appleEngine: QuietAudio.appleEngine())
             #expect(s.speechRate == expected)
         }
     }
@@ -123,7 +123,7 @@ struct QATask041PathTests {
     @Test func setSpeechRateSnapsAndPersistsTheSnappedValue() async throws {
         let (container, book, epub) = try Self.makeBook(progress: nil)
         defer { try? FileManager.default.removeItem(at: epub) }
-        let s = ReadingSession(book: book, context: book.modelContext ?? ModelContext(container), library: LibraryStore())
+        let s = ReadingSession(book: book, context: book.modelContext ?? ModelContext(container), library: LibraryStore(), appleEngine: QuietAudio.appleEngine())
         for (asked, expected) in [(2.0, 1.5), (1.25, 1.3), (0.5, 0.7), (1.1, 1.1), (Double.nan, 1.0)] as [(Double, Double)] {
             s.setSpeechRate(asked)
             #expect(s.speechRate == expected, "asked \(asked)")
@@ -140,7 +140,7 @@ struct QATask041PathTests {
     @Test func lockScreenAdvertisesExactlyTheNineSteps() throws {
         let (container, book, epub) = try Self.makeBook(progress: nil)
         defer { try? FileManager.default.removeItem(at: epub) }
-        _ = ReadingSession(book: book, context: book.modelContext ?? ModelContext(container), library: LibraryStore())   // attaches NowPlaying
+        _ = ReadingSession(book: book, context: book.modelContext ?? ModelContext(container), library: LibraryStore(), appleEngine: QuietAudio.appleEngine())   // attaches NowPlaying
         let rates = MPRemoteCommandCenter.shared().changePlaybackRateCommand.supportedPlaybackRates.map(\.doubleValue)
         #expect(rates == [0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5])
     }
@@ -194,7 +194,7 @@ struct QATask041RealAudioTests {
     /// than 0.7x, and no two ADJACENT steps render the same length (the synthesizer quantizes; if two neighbours
     /// collapse, the steps are not audibly different on the system voice).
     /// Red if: speed stops reaching the Apple synthesizer, or the 0.1x steps fall inside one quantization band.
-    @Test func systemVoiceAudioShortensAcrossTheNineSteps() async throws {
+    @Test(.realAudio) func systemVoiceAudioShortensAcrossTheNineSteps() async throws {
         try #require(SpeechTuning.resolveVoice(for: .female) != nil, "no voice on this platform")
         let sample = "<speak>The quick brown fox jumps over the lazy dog and keeps on running far away over the hills.</speak>"
         var seconds: [Double] = []

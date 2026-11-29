@@ -325,7 +325,7 @@ struct QAReaderReverify {
         context.insert(book)
         try context.save()
         let access = LibraryWriteAccess(isReadOnly: readOnly)
-        let session = ReadingSession(book: book, context: context, library: LibraryStore(access: access))
+        let session = ReadingSession(book: book, context: context, library: LibraryStore(access: access), appleEngine: QuietAudio.appleEngine())
         await session.load()
         return (session, book, context, access, { try? FileManager.default.removeItem(at: file); withExtendedLifetime(container) {} })
     }

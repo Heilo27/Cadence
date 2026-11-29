@@ -306,7 +306,7 @@ struct QATask009RebindTests {
             real.mainContext.insert(b!); try real.mainContext.save()
         }
         let access = LibraryWriteAccess(isReadOnly: true)
-        let session = ReadingSession(book: a, context: standIn.mainContext, library: LibraryStore(access: access))
+        let session = ReadingSession(book: a, context: standIn.mainContext, library: LibraryStore(access: access), appleEngine: QuietAudio.appleEngine())
         await session.load()
         return Rig(session: session, standIn: standIn, real: real, standInBook: a, realBook: b, access: access,
                    cleanup: { try? FileManager.default.removeItem(at: file) })

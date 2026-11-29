@@ -41,9 +41,7 @@ private struct Rig {
 @MainActor
 private func engineWithFakeKeepAlive() -> (AppleSpeechEngine, FakeBackend) {
     let rig = Rig()
-    let engine = AppleSpeechEngine()
-    engine.sessionControl = .init(activate: {}, deactivate: {})
-    engine.keepAlive = rig.keepAlive
+    let engine = AppleSpeechEngine(synth: QuietSynth(), sessionControl: QuietAudio.noSession, keepAlive: rig.keepAlive)
     return (engine, rig.backend)
 }
 

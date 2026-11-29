@@ -63,7 +63,7 @@ struct SpeechSpeedTests {
 
     private let sample = "<speak>The quick brown fox jumps over the lazy dog and keeps on running far away.</speak>"
 
-    @Test func fasterSettingsShortenTheSpokenAudio() async throws {
+    @Test(.realAudio) func fasterSettingsShortenTheSpokenAudio() async throws {
         try #require(SpeechTuning.resolveVoice(for: .female) != nil, "no voice on this platform")
         let normal = await renderedSeconds(SpeechTuning.makeUtterance(ssml: sample, gender: .female, rateMultiplier: 1.0))
         let double = await renderedSeconds(SpeechTuning.makeUtterance(ssml: sample, gender: .female, rateMultiplier: 2.0))
@@ -76,8 +76,8 @@ struct SpeechSpeedTests {
         #expect(half / normal > 1.6, "0.5x ratio \(half / normal)")
     }
 
-    @Test func appleEngineStillEmitsWordCallbacksAtAFastRate() async {
-        let engine = AppleSpeechEngine()
+    @Test(.realAudio) func appleEngineStillEmitsWordCallbacksAtAFastRate() async {
+        let engine = QuietAudio.appleEngine(synth: AVSpeechSynthesizer())
         let text = "The quick brown fox jumps over the lazy dog."
         var first: SpokenWord?
         engine.onWord = { if first == nil { first = $0 } }

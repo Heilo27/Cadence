@@ -270,7 +270,7 @@ struct QAPositionSessionTests {
             context.insert(book)
             try context.save()
             bookID = book.id
-            session = ReadingSession(book: book, context: context, library: LibraryStore())
+            session = ReadingSession(book: book, context: context, library: LibraryStore(), appleEngine: QuietAudio.appleEngine())
         }
 
         /// A brand-new session on a brand-new context: what the app builds after a kill and reopen.
@@ -280,7 +280,7 @@ struct QAPositionSessionTests {
             var d = FetchDescriptor<Book>(predicate: #Predicate { $0.id == id })
             d.fetchLimit = 1
             let book = try #require(try fresh.fetch(d).first)
-            let s = ReadingSession(book: book, context: fresh, library: LibraryStore())
+            let s = ReadingSession(book: book, context: fresh, library: LibraryStore(), appleEngine: QuietAudio.appleEngine())
             await s.load()
             return s
         }

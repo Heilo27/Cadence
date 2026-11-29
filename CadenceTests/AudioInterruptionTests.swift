@@ -480,8 +480,7 @@ extension HDReadingSessionTests {
 
     // AC7: the empty chapter is reported asynchronously, and a stop() cancels the report.
     @Test func appleReportsAnEmptyChapterAsynchronously() async throws {
-        let engine = AppleSpeechEngine()
-        engine.sessionControl = SessionCalls().control
+        let engine = QuietAudio.appleEngine(sessionControl: SessionCalls().control)
         var finished = 0
         engine.onFinishChapter = { finished += 1 }
 
