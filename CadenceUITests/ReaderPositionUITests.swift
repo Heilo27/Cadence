@@ -43,11 +43,15 @@ final class ReaderPositionUITests: XCTestCase {
     /// The paragraph under a line a little below the top of the screen: its text and where it starts.
     private func paragraphAtTop() -> (label: String, minY: CGFloat)? {
         let probe = app.frame.minY + 140
-        let paragraphs = app.staticTexts.allElementsBoundByIndex.filter { $0.exists && $0.label.count > 60 }
-        for p in paragraphs where p.frame.minY <= probe && p.frame.maxY > probe {
-            return (p.label, p.frame.minY)
+        let lines = app.staticTexts.allElementsBoundByIndex.compactMap { element -> (label: String, minY: CGFloat, maxY: CGFloat)? in
+            guard element.exists else { return nil }
+            let frame = element.frame
+            let label = element.label
+            guard frame.width > 300, !label.hasPrefix("Chapter "), !label.hasPrefix("\u{2699}") else { return nil }
+            return (label, frame.minY, frame.maxY)
         }
-        return nil
+        guard let first = lines.filter({ $0.maxY > probe }).min(by: { $0.maxY < $1.maxY }) else { return nil }
+        return (first.label, first.minY)
     }
 
     private func waitForBarsToFade() {
