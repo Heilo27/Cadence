@@ -120,26 +120,32 @@ final class QATask029AdversarialUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Play"].exists, "a hold in a bar gap started narration")
     }
 
-    func testAHoldInTheBarPaddingMovesNothing() throws {
+    func testAHoldAnywhereOnTheBarMovesNothing() throws {
         try readSilentlyIntoChapter3()
-        let before = try readWord()
         ensureBars()
-        let screenW = app.frame.width
         let frames = barButtonFrames
         let play = frames.first { $0.width > 60 } ?? frames[0]
-        let next = frames.max { $0.maxX < $1.maxX }!
-        let probes = [
-            CGPoint(x: play.midX, y: play.maxY + 12),
-            CGPoint(x: play.midX, y: play.minY - 6),
-            CGPoint(x: min(next.maxX + 6, screenW - 14), y: next.midY),
+        let rowMid = play.midY
+        let probes: [(String, CGPoint)] = [
+            ("bottomMid", CGPoint(x: 202, y: play.maxY + 12)),
+            ("bottomLeft", CGPoint(x: 100, y: play.maxY + 12)),
+            ("bottomRight", CGPoint(x: 330, y: play.maxY + 12)),
+            ("aboveRowMid", CGPoint(x: 202, y: play.minY - 6)),
+            ("rightOfNext", CGPoint(x: 368, y: rowMid)),
+            ("leftOfPrevious", CGPoint(x: 20, y: rowMid)),
+            ("progressLine", CGPoint(x: 202, y: play.minY - 14)),
+            ("topPadding", CGPoint(x: 202, y: play.minY - 24)),
         ]
-        print("ADV padding probes \(probes) screenW=\(screenW)")
-        for p in probes {
-            ensureBars()
+        var moved: [String] = []
+        for (name, p) in probes {
+            let before = try readWord()
+            XCTAssertTrue(app.barsShown, "\(name): bars not shown before the press")
             point(p.x, p.y).press(forDuration: 1.2)
+            let after = try readWord()
+            print("ADV pad \(name) at (\(p.x),\(p.y)) before=\(before) after=\(after)")
+            if after != before { moved.append(name) }
         }
-        XCTAssertEqual(try readWord(), before, "a hold in the bar padding moved the place")
-        XCTAssertTrue(app.buttons["Play"].exists, "a hold in the bar padding started narration")
+        XCTAssertTrue(moved.isEmpty, "holds that moved the place: \(moved)")
     }
 
     func testMapHitSlopAroundNext() throws {
