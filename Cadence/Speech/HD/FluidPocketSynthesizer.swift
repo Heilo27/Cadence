@@ -275,10 +275,11 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
                 if adoptedInstall == installed { adoptedInstall = nil }
                 return samples
             } catch {
+                if error is CancellationError || Task.isCancelled { throw error }
                 if revived, !revivalRetried, usedPlacement == .gpu, wanted.withLock({ $0 }) == .gpu {
                     revivalRetried = true
                     Log.speech.error("HD parked GPU models failed after returning to the foreground, loading fresh: \(error.localizedDescription, privacy: .public)")
-                    await discardCurrentModels()
+                    await discard(manager)
                     try await prepare()
                     continue
                 }
@@ -289,12 +290,13 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
         }
     }
 
-    private func discardCurrentModels() async {
-        let previous = manager
-        manager = nil
-        loadedPlacement = nil
-        adoptedInstall = nil
-        if let previous { await retire(previous) }
+    private func discard(_ slot: HDModelSlot) async {
+        if manager === slot {
+            manager = nil
+            loadedPlacement = nil
+            adoptedInstall = nil
+        }
+        await retire(slot)
     }
 
     func shutdown() async {
