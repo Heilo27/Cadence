@@ -17,6 +17,7 @@ private final class FinBay: @unchecked Sendable {
         var stubborn: Set<Int> = []
         var usedAfterCleanup = 0
         var entered: [Int: Int] = [:]
+        var onFail: (@Sendable () -> Void)?
     }
 
     private let lock = OSAllocatedUnfairLock(initialState: State())
@@ -55,6 +56,7 @@ private final class FinBay: @unchecked Sendable {
     fileprivate func isHeld(_ id: Int) -> Bool { lock.withLock { $0.heldSynth.contains(id) } }
     fileprivate func shouldFail(_ id: Int) -> Bool { lock.withLock { $0.failSynth.contains(id) } }
     fileprivate func isStubborn(_ id: Int) -> Bool { lock.withLock { $0.stubborn.contains(id) } }
+    fileprivate func fireOnFail() { let hook = lock.withLock { $0.onFail }; hook?() }
     fileprivate func noteUseAfterCleanup() { lock.withLock { $0.usedAfterCleanup += 1 } }
     func useAfterCleanupCount() -> Int { read { $0.usedAfterCleanup } }
 }
@@ -82,7 +84,7 @@ private final class FinHandle: PocketModelHandle, @unchecked Sendable {
         while bay.isHeld(id) {
             if bay.isStubborn(id) { try? await Task.sleep(for: .milliseconds(5)) } else { try await Task.sleep(for: .milliseconds(5)) }
         }
-        if bay.shouldFail(id) { throw FinError.synthesis(id) }
+        if bay.shouldFail(id) { bay.fireOnFail(); throw FinError.synthesis(id) }
         await Task.yield()
         return [Float(id)]
     }
@@ -416,5 +418,35 @@ struct QATask055FinalTests {
             cleanup()
         }
         #expect(violations == 0)
+    }
+}
+
+struct QATask055DeterministicDTests {
+    @Test func aParkedStaleSetFailingAsTheAppReturnsToTheGpuIsNeverReinstalledAfterItsCleanup() async throws {
+        var reinstalled = 0
+        var cleanedSetServed = 0
+        let rounds = 40
+        for _ in 0..<rounds {
+            let bay = FinBay()
+            let (synth, cleanup) = makeFinal(bay)
+            try await reviveGpuSet(synth)
+            bay.hold(synth: 1)
+            bay.configure { $0.failSynth = [1]; $0.onFail = { synth.setPlacement(.gpu) } }
+            let sentence = Task { try await synth.synthesize(text: "x", voice: "caro_davy") }
+            #expect(await eventually { bay.entered(1) == 1 })
+            try await move(synth, to: .cpuOnly)
+            bay.release(synth: 1)
+            _ = await sentence.result
+            bay.configure { $0.onFail = nil }
+            let after = try? await synth.synthesize(text: "y", voice: "caro_davy")
+            if bay.entered(1) > 1 { reinstalled += 1 }
+            if after == [1] { cleanedSetServed += 1 }
+            #expect(bay.useAfterCleanupCount() == 0)
+            await synth.shutdown()
+            cleanup()
+        }
+        print("DDET reinstalled=\(reinstalled) cleanedSetServed=\(cleanedSetServed) of \(rounds)")
+        #expect(reinstalled == 0)
+        #expect(cleanedSetServed == 0)
     }
 }
