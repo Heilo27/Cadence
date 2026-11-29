@@ -31,6 +31,19 @@ final class ReaderChromeUITests: XCTestCase {
         app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "⚙︎")).firstMatch.label
     }
 
+    private func waitLabel(_ element: XCUIElement, _ expected: String, _ timeout: TimeInterval = 2) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end { if element.label == expected { return true }; usleep(100_000) }
+        return element.label == expected
+    }
+
+    private func tapWhenHittable(_ element: XCUIElement, _ timeout: TimeInterval = 3) {
+        _ = element.waitForExistence(timeout: timeout)
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end && !element.isHittable { usleep(100_000) }
+        element.tap()
+    }
+
     private func pageCenterTap() { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
 
     private func showBars() {
@@ -166,18 +179,18 @@ final class ReaderChromeUITests: XCTestCase {
         sleep(5)
         saveShot("speed-dialog-after-5s")
         XCTAssertTrue(app.staticTexts["Reading Speed"].exists, "dialog vanished while open")
-        app.buttons[target].firstMatch.tap()
+        tapWhenHittable(app.buttons[target].firstMatch)
         // Dismissed 5+ s after opening: pinned bars are still up, unpinned ones faded at 3 s.
         XCTAssertTrue(waitShown(true, 1), "bars faded behind the open speed dialog")
-        XCTAssertEqual(speedButton.label, "Reading speed, \(target)", "choosing a speed did not take")
+        XCTAssertTrue(waitLabel(speedButton, "Reading speed, \(target)"), "choosing a speed did not take: \(speedButton.label)")
         XCTAssertTrue(waitShown(false, 8), "bars did not fade after the dialog closed")
         // Leave the sim's setting as found.
         pageCenterTap()
         XCTAssertTrue(waitShown(true, 2), "tap did not reveal the faded bars")
         speedButton.tap()
         XCTAssertTrue(app.staticTexts["Reading Speed"].waitForExistence(timeout: 3))
-        app.buttons[original].firstMatch.tap()
-        XCTAssertEqual(speedButton.label, "Reading speed, \(original)")
+        tapWhenHittable(app.buttons[original].firstMatch)
+        XCTAssertTrue(waitLabel(speedButton, "Reading speed, \(original)"), "restoring the speed did not take: \(speedButton.label)")
     }
 
     /// A row of the voice dialog by voice name. The row for the voice in use carries a "\u{2713} " prefix
@@ -202,14 +215,14 @@ final class ReaderChromeUITests: XCTestCase {
         sleep(5)
         saveShot("voice-dialog-after-5s")
         XCTAssertTrue(app.staticTexts["Voice"].exists, "voice dialog vanished while open")
-        voiceChoice(other).tap()
+        tapWhenHittable(voiceChoice(other))
         XCTAssertTrue(waitShown(true, 1), "bars faded behind the open voice dialog")
-        XCTAssertEqual(voiceButton.label, "Voice: \(other)", "choosing a voice did not take")
+        XCTAssertTrue(waitLabel(voiceButton, "Voice: \(other)"), "choosing a voice did not take: \(voiceButton.label)")
         // Put it back so the setting is not left changed on the sim.
         voiceButton.tap()
         XCTAssertTrue(app.staticTexts["Voice"].waitForExistence(timeout: 3))
-        voiceChoice(before.replacingOccurrences(of: "Voice: ", with: "")).tap()
-        XCTAssertEqual(voiceButton.label, before)
+        tapWhenHittable(voiceChoice(before.replacingOccurrences(of: "Voice: ", with: "")))
+        XCTAssertTrue(waitLabel(voiceButton, before), "restoring the voice did not take: \(voiceButton.label)")
     }
 
     /// OC-015-U9 · AC1 · dismissing the voice dialog with no choice (on this iPhone it is a popover with

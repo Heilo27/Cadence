@@ -179,22 +179,35 @@ final class TapAndHoldUITests: XCTestCase {
         return nil
     }
 
-    /// Scrolls the page (a silent drag moves nothing but the page) until a short one-line paragraph is on screen. Where the
-    /// page rests after the silent scroll differs from run to run, so it looks forward first, then back toward the start
-    /// of the chapter, where the earlier short paragraphs are.
+    private func pageSignature() -> String {
+        app.staticTexts.allElementsBoundByIndex.map(\.label).filter { !$0.hasPrefix("\u{2699}") }.joined(separator: "|")
+    }
+
+    private func flingToChapterTop() {
+        ensureBarsHidden()
+        var last = pageSignature()
+        for _ in 0..<40 {
+            app.swipeDown(velocity: .fast)
+            sleep(1)
+            let now = pageSignature()
+            if now == last { return }
+            last = now
+        }
+    }
+
     private func scrollToShortParagraph() throws -> String {
-        func drag(forward: Bool) {
+        func drag() {
             ensureBarsHidden()
-            let (from, to) = forward ? (page(0.75), page(0.45)) : (page(0.3), page(0.6))
-            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.4)
+            page(0.75).press(forDuration: 0.05, thenDragTo: page(0.45), withVelocity: .slow, thenHoldForDuration: 0.4)
             sleep(2)
         }
+        flingToChapterTop()
         if let found = shortParagraphOnScreen() { return found.label }
-        for forward in [true, true, true] + [Bool](repeating: false, count: 14) {
-            drag(forward: forward)
+        for _ in 0..<60 {
+            drag()
             if let found = shortParagraphOnScreen() { return found.label }
         }
-        return try XCTUnwrap(shortParagraphOnScreen()?.label, "no short one-line paragraph on screen after scrolling the chapter\n\(app.debugDescription)")
+        return try XCTUnwrap(shortParagraphOnScreen()?.label, "no short one-line paragraph on screen after walking the chapter from its top\n\(app.debugDescription)")
     }
 
     // MARK: tests
