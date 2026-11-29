@@ -17,9 +17,9 @@ import UIKit
 ///
 /// Pipeline: a producer task walks the chapter sentence by sentence, synthesizing
 /// each in short chunks, validating the audio, working out where each word falls,
-/// and queueing audio plus the boundary silence (`PauseShaper.Timing`) at most
-/// `lookAheadSentences` ahead of playback. A display task turns played frames
-/// into `onWord` callbacks.
+/// and queueing audio plus the boundary silence (`PauseShaper.Timing`) until
+/// `lookAheadSeconds` of playback are queued (never more than `maxLookAheadSentences`
+/// sentences). A display task turns played frames into `onWord` callbacks.
 @MainActor
 final class PocketSpeechEngine: SpeechEngine {
 
@@ -27,7 +27,8 @@ final class PocketSpeechEngine: SpeechEngine {
         var prepareTimeout: TimeInterval = 180
         var synthTimeout: TimeInterval = 30
         var alignTimeout: TimeInterval = 3
-        var lookAheadSentences = 3
+        var lookAheadSeconds: TimeInterval = 15
+        var maxLookAheadSentences = 24
         /// Silence joining the chunks of one long sentence.
         var chunkGap: TimeInterval = 0.08
         var tick: Duration = .milliseconds(40)
@@ -389,18 +390,26 @@ final class PocketSpeechEngine: SpeechEngine {
         }
     }
 
-    /// Back-pressure: stay at most `lookAheadSentences` sentences ahead of playback.
+    /// Back-pressure: stay `lookAheadSeconds` of playback ahead, at most `maxLookAheadSentences` sentences.
     private func waitForRoom(run: Int) async throws {
         while isCurrent(run) {
             let played = output.playedFrames
-            let unfinished = sentenceEnds.filter { $0 > played }.count
-            if unfinished < config.lookAheadSentences { return }
+            if hasRoom(played: played) { return }
             if isPaused {
                 await waitUntilResumed()
                 continue
             }
             try await Task.sleep(for: config.backPressurePoll)
         }
+    }
+
+    private func hasRoom(played: Int) -> Bool {
+        let unfinished = sentenceEnds.filter { $0 > played }.count
+        if unfinished == 0 { return true }
+        if unfinished >= config.maxLookAheadSentences { return false }
+        let playbackRate = max(rate, SpeechTuning.speedRange.lowerBound)
+        let leadSeconds = Double(scheduledFrames - played) / (sampleRate * playbackRate)
+        return leadSeconds < config.lookAheadSeconds
     }
 
     private func plan(_ sentence: Sentence, text: String, tokens: [WordToken],
