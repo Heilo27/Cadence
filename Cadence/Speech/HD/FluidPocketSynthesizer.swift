@@ -50,6 +50,10 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
     private var manager: (any PocketModelHandle)?
     /// What `manager` was loaded with.
     private var loadedPlacement: HDComputePlacement?
+    private var adoptedFromPark = false
+    private var parked: (any PocketModelHandle)?
+    private var parkTask: Task<Void, Never>?
+    private var parkGeneration = 0
     private var loadTask: Task<Void, Error>?
     /// What the app wants now; written synchronously by `setPlacement`, read by the actor.
     private nonisolated let wanted = OSAllocatedUnfairLock(initialState: HDComputePlacement.gpu)
@@ -121,14 +125,61 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
         ModelHub.offlineMode = true
         settings.beginAttempt()
         defer { settings.endAttempt() }
+        if placement == .gpu, let revived = takeParked() {
+            install(revived, as: .gpu, adopted: true)
+            return
+        }
         let m = try await loader(placement)
         // Shut down while loading: drop what just loaded instead of resurrecting the manager.
         if Task.isCancelled { await m.cleanup(); throw CancellationError() }
+        install(m, as: placement, adopted: false)
+    }
+
+    private func install(_ handle: any PocketModelHandle, as placement: HDComputePlacement, adopted: Bool) {
         let previous = manager
-        manager = m
+        let previousPlacement = loadedPlacement
+        manager = handle
         loadedPlacement = placement
-        // A synthesis still running on the old models holds its own reference; this only frees ours.
-        if let previous { Task { await previous.cleanup() } }
+        adoptedFromPark = adopted
+        guard let previous else { return }
+        if previousPlacement == .gpu, placement == .cpuOnly {
+            park(previous)
+        } else {
+            Task { await previous.cleanup() }
+        }
+    }
+
+    private func park(_ handle: any PocketModelHandle) {
+        guard retention > .zero else { Task { await handle.cleanup() }; return }
+        parkTask?.cancel()
+        let stale = parked
+        parked = handle
+        parkGeneration += 1
+        let generation = parkGeneration
+        let window = retention
+        parkTask = Task { [weak self] in
+            try? await Task.sleep(for: window)
+            guard !Task.isCancelled else { return }
+            await self?.expireParked(generation)
+        }
+        if let stale { Task { await stale.cleanup() } }
+    }
+
+    private func takeParked() -> (any PocketModelHandle)? {
+        parkTask?.cancel()
+        parkTask = nil
+        parkGeneration += 1
+        defer { parked = nil }
+        return parked
+    }
+
+    private func expireParked(_ generation: Int) async {
+        guard generation == parkGeneration, let handle = takeParked() else { return }
+        await handle.cleanup()
+    }
+
+    func releaseParkedModels() async {
+        if let handle = takeParked() { await handle.cleanup() }
     }
 
     func synthesize(text: String, voice: String) async throws -> [Float] {
@@ -140,8 +191,10 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
         // the CPU models keep serving until the GPU ones are loaded.
         if wanted.withLock({ $0 }) == .cpuOnly, loadedPlacement != .cpuOnly { try await prepare() }
         var attempts = 0
+        var revivalRetried = false
         while true {
             guard let manager, let usedPlacement = loadedPlacement else { throw HDSynthesisError.notPrepared }
+            let revived = adoptedFromPark
             settings.beginAttempt()
             defer { settings.endAttempt() }
             attempts += 1
@@ -154,8 +207,16 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
                     continue
                 }
                 settings.recordHealthyBackgroundSynthesis()
+                adoptedFromPark = false
                 return samples
             } catch {
+                if revived, !revivalRetried, usedPlacement == .gpu, wanted.withLock({ $0 }) == .gpu {
+                    revivalRetried = true
+                    Log.speech.error("HD parked GPU models failed after returning to the foreground, loading fresh: \(error.localizedDescription, privacy: .public)")
+                    await discardCurrentModels()
+                    try await prepare()
+                    continue
+                }
                 guard HDComputePlacement.shouldRedoOnCPU(ranOn: usedPlacement, wanted: wanted.withLock({ $0 }), attempt: attempts) else { throw error }
                 Log.speech.error("HD GPU synthesis failed in background, retrying on CPU: \(error.localizedDescription, privacy: .public)")
                 try await prepare()
@@ -163,14 +224,23 @@ actor FluidPocketSynthesizer: PocketSynthesizing {
         }
     }
 
-    func releaseParkedModels() async {}
-
-    func shutdown() async {
+    private func discardCurrentModels() async {
         let previous = manager
         manager = nil
         loadedPlacement = nil
+        adoptedFromPark = false
+        await previous?.cleanup()
+    }
+
+    func shutdown() async {
+        let previous = manager
+        let held = takeParked()
+        manager = nil
+        loadedPlacement = nil
+        adoptedFromPark = false
         loadTask?.cancel()
         loadTask = nil
         await previous?.cleanup()
+        await held?.cleanup()
     }
 }

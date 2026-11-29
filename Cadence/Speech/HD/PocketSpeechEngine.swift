@@ -125,6 +125,7 @@ final class PocketSpeechEngine: SpeechEngine {
         }
         synthesizer.setPlacement(.forApp(inBackground: isInBackground()))
         observePlacement()
+        observeMemoryPressure()
     }
 
     /// iOS refuses GPU work from a backgrounded app (`HDComputePlacement`), so the models move to
@@ -143,6 +144,12 @@ final class PocketSpeechEngine: SpeechEngine {
                 }
             })
         }
+    }
+
+    private func observeMemoryPressure() {
+        lifecycleObservers.add(notificationCenter.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [synthesizer] _ in
+            Task { await synthesizer.releaseParkedModels() }
+        })
     }
 
     // MARK: Control
