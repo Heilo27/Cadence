@@ -51,7 +51,7 @@ final class QATask029AdversarialUITests: XCTestCase {
         sleep(2)
     }
     private func goToChapter3() throws {
-        for _ in 0..<8 {
+        for _ in 0..<30 {
             ensureBars()
             let current = try XCTUnwrap(chapterNumber, "no chapter label")
             if current == 3 { return }
@@ -120,8 +120,20 @@ final class QATask029AdversarialUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Play"].exists, "a hold in a bar gap started narration")
     }
 
+    private func settledWord() throws -> Int {
+        var last = try readWord()
+        for _ in 0..<6 {
+            ensureBarsHidden(); sleep(4)
+            let now = try readWord()
+            if now == last { return now }
+            last = now
+        }
+        return last
+    }
+
     func testAHoldAnywhereOnTheBarMovesNothing() throws {
         try readSilentlyIntoChapter3()
+        _ = try settledWord()
         ensureBars()
         let frames = barButtonFrames
         let play = frames.first { $0.width > 60 } ?? frames[0]
@@ -131,17 +143,22 @@ final class QATask029AdversarialUITests: XCTestCase {
             ("bottomLeft", CGPoint(x: 100, y: play.maxY + 12)),
             ("bottomRight", CGPoint(x: 330, y: play.maxY + 12)),
             ("aboveRowMid", CGPoint(x: 202, y: play.minY - 6)),
-            ("rightOfNext", CGPoint(x: 368, y: rowMid)),
-            ("leftOfPrevious", CGPoint(x: 20, y: rowMid)),
+            ("rightOfNext368", CGPoint(x: 368, y: rowMid)),
+            ("rightOfNext364", CGPoint(x: 364, y: rowMid)),
+            ("rightOfNext380", CGPoint(x: 380, y: rowMid)),
+            ("rightOfNext388", CGPoint(x: 388, y: rowMid)),
+            ("leftOfPrevious20", CGPoint(x: 20, y: rowMid)),
+            ("leftOfPrevious12", CGPoint(x: 12, y: rowMid)),
             ("progressLine", CGPoint(x: 202, y: play.minY - 14)),
             ("topPadding", CGPoint(x: 202, y: play.minY - 24)),
         ]
         var moved: [String] = []
         for (name, p) in probes {
-            let before = try readWord()
+            let before = try settledWord()
+            ensureBars()
             XCTAssertTrue(app.barsShown, "\(name): bars not shown before the press")
             point(p.x, p.y).press(forDuration: 1.2)
-            let after = try readWord()
+            let after = try settledWord()
             print("ADV pad \(name) at (\(p.x),\(p.y)) before=\(before) after=\(after)")
             if after != before { moved.append(name) }
         }
