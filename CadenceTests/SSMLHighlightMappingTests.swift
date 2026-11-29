@@ -100,7 +100,7 @@ struct SSMLHighlightMappingTests {
         }
     }
 
-    @Test func realSynthesizerRangesMapToTheWordsSpoken() async throws {
+    @Test(.realAudio) func realSynthesizerRangesMapToTheWordsSpoken() async throws {
         try #require(SpeechTuning.resolveVoice(for: .female) != nil, "no voice on this platform")
         let params = SpeechTuning.Params(prosodyPitch: "-10%", prosodyRate: "200%")
         let built = SpeechTuning.build(ssml: "<speak>\(body)</speak>", gender: .female,

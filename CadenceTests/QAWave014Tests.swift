@@ -27,9 +27,8 @@ private final class WaveBackend: NarrationKeepAliveBackend {
 @MainActor
 private func waveEngine() -> (engine: AppleSpeechEngine, backend: WaveBackend) {
     let backend = WaveBackend()
-    let engine = AppleSpeechEngine()
-    engine.sessionControl = .init(activate: {}, deactivate: {})
-    engine.keepAlive = NarrationKeepAlive(backend: backend, center: NotificationCenter())
+    let engine = AppleSpeechEngine(synth: QuietSynth(), sessionControl: QuietAudio.noSession,
+                                   keepAlive: NarrationKeepAlive(backend: backend, center: NotificationCenter()))
     return (engine, backend)
 }
 

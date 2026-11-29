@@ -194,7 +194,7 @@ struct QATask041RealAudioTests {
     /// than 0.7x, and no two ADJACENT steps render the same length (the synthesizer quantizes; if two neighbours
     /// collapse, the steps are not audibly different on the system voice).
     /// Red if: speed stops reaching the Apple synthesizer, or the 0.1x steps fall inside one quantization band.
-    @Test func systemVoiceAudioShortensAcrossTheNineSteps() async throws {
+    @Test(.realAudio) func systemVoiceAudioShortensAcrossTheNineSteps() async throws {
         try #require(SpeechTuning.resolveVoice(for: .female) != nil, "no voice on this platform")
         let sample = "<speak>The quick brown fox jumps over the lazy dog and keeps on running far away over the hills.</speak>"
         var seconds: [Double] = []
