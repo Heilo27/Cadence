@@ -150,9 +150,13 @@ final class QATask027AttackUITests: XCTestCase {
         try readSilentlyIntoChapter3()
         let before = try readWord()
         ensureBars()
-        let bar = app.buttons["Next chapter"]
-        // hold the playback bar's own area (left of the Next chapter button) and the top bar
-        let p = bar.coordinate(withNormalizedOffset: CGVector(dx: -3.0, dy: 0.5))
+        let play = app.buttons["Play"].frame
+        let voice = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Voice")).firstMatch.frame
+        let row = app.buttons["Next chapter"].frame
+        let gap = voice.minX - play.maxX
+        XCTAssertGreaterThanOrEqual(gap, 4, "the gap between Play and Voice is \(gap)pt: too narrow to hold the bar without pressing a button")
+        // hold the playback bar's own area (the gap between Play and Voice) and the top bar
+        let p = point(play.maxX + gap / 2, row.midY)
         p.press(forDuration: 1.2)
         page(0.5, 0.03).press(forDuration: 1.2)
         XCTAssertEqual(try readWord(), before, "a hold on a bar moved the place")

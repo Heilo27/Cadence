@@ -147,7 +147,7 @@ private struct ReaderContentView: View {
                     Text("⚙︎ \(session.activeEngineName) · w\(session.highlightedTokenIndex)")
                         .font(.system(size: 9).monospaced())
                         .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(.black.opacity(0.6), in: Capsule())
+                        .background(Color.black, in: Capsule())
                         .foregroundStyle(.white)
                         .padding(.top, 4)
                         .modifier(ShownWithBars(isShown: chrome.isShown))
