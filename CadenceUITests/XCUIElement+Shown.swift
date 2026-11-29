@@ -17,4 +17,10 @@ extension XCUIApplication {
 
     /// True when the bars are up. False while hidden, and also when the reader is not on screen.
     var barsShown: Bool { chromeState == "shown" }
+
+    var restoreState: String? {
+        let seam = otherElements["reader.restoreState"]
+        guard seam.exists else { return nil }
+        return seam.value as? String
+    }
 }

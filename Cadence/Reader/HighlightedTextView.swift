@@ -38,6 +38,7 @@ struct HighlightedTextView: View {
     /// Measured paragraph frames and scroll offset; read to save and to restore, never to draw, so a
     /// reference type that does not re-render the view when it changes.
     @State private var place = ScrollPlaceTracker()
+    @State private var restoreOutcome = RestoreOutcome.restoring
     /// The word last reported from scrolling, so the resulting highlight change does not scroll back.
     @State private var lastReportedWord: Int?
     /// How long the scroll must rest before its position is reported.
@@ -90,6 +91,16 @@ struct HighlightedTextView: View {
                 onScrollPhaseChange?(old, new)
             }
             .task { await restorePlace() }
+            #if DEBUG
+            .overlay(alignment: .topLeading) {
+                Color.clear
+                    .frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityIdentifier("reader.restoreState")
+                    .accessibilityValue(restoreOutcome.rawValue)
+            }
+            #endif
             .background(settings.theme.background.ignoresSafeArea())
             .onChange(of: highlightedTokenIndex) { _, newValue in
                 guard settings.autoScroll, newValue >= 0, newValue != lastReportedWord,
@@ -129,10 +140,11 @@ struct HighlightedTextView: View {
     /// word's place inside that paragraph is then closed in by measuring where it actually is, because
     /// lazily laid-out paragraphs above it are estimated until realised.
     private func restorePlace() async {
+        note(.restoring)
         let word = highlightedTokenIndex
         guard let para = paragraph(containing: word),
               para.id != paragraphs.first(where: { !$0.tokens.isEmpty })?.id || word != para.firstID
-        else { return }      // the first word is the top of the chapter, where a new scroll view already is
+        else { note(.skipped); return }      // the first word is the top of the chapter, where a new scroll view already is
         let fraction = ScrollPlace.fraction(ofWord: word, text: para.text, tokens: para.tokens)
         // First land on the paragraph. A long jump lands on an estimate (the paragraphs above it are not
         // laid out yet), and the paragraph's measured frame is not to be trusted until the page has
@@ -140,6 +152,7 @@ struct HighlightedTextView: View {
         // moved on from. So ask again by id until two asks in a row land the page at the same place.
         var landed: CGFloat?
         var steady = 0
+        let began = ContinuousClock.now
         place.readerTookOver = false
         for _ in 0..<40 {
             if yieldToReader() { return }
@@ -149,7 +162,7 @@ struct HighlightedTextView: View {
             guard let probe = place.probeY(chapter: chapter.id) else { continue }
             if let landed, abs(probe - landed) < 1 { steady += 1 } else { steady = 0 }
             landed = probe
-            if steady >= 2 { break }
+            if steady >= 2, ContinuousClock.now - began >= Self.restoreHold { break }
         }
         // Once settled the stored position is cleared: left in place, SwiftUI re-applies it whenever the
         // scroll view's safe area changes (the status bar hiding with the bars), yanking the page back.
@@ -160,19 +173,40 @@ struct HighlightedTextView: View {
             if yieldToReader() { return }
             guard let error = place.offsetError(chapter: chapter.id, paragraph: para.id, fraction: fraction),
                   let probe = place.probeY(chapter: chapter.id) else { continue }
-            if abs(error) < 1 { scrollPosition = ScrollPosition(); return }
+            if abs(error) < 1 { scrollPosition = ScrollPosition(); note(.settled); return }
             scrollPosition.scrollTo(y: aim.next(probe: probe, error: error))
         }
         // Not settled: the page is where it can get to (the end of a chapter cannot scroll far enough
         // to put its last words at the top), so it is left there and the stored ask is dropped.
         scrollPosition = ScrollPosition()
+        note(.gaveUp)
         Log.reader.error("restore did not settle on word \(word) in chapter \(chapter.id)")
     }
 
     private func yieldToReader() -> Bool {
         guard place.readerTookOver else { return false }
         scrollPosition = ScrollPosition()
+        note(.yielded)
         return true
+    }
+
+    private func note(_ outcome: RestoreOutcome) {
+        #if DEBUG
+        restoreOutcome = outcome
+        #endif
+    }
+
+    private static var restoreHold: Duration {
+        #if DEBUG
+        if let raw = ProcessInfo.processInfo.environment["CADENCE_UITEST_RESTORE_HOLD_MS"], let ms = Int(raw), ms > 0 {
+            return .milliseconds(ms)
+        }
+        #endif
+        return .zero
+    }
+
+    private enum RestoreOutcome: String {
+        case restoring, yielded, settled, gaveUp, skipped
     }
 
     // MARK: Paragraph grouping
