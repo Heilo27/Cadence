@@ -314,6 +314,10 @@ enum SpeechTuning {
     /// it is measured data, not the offer.
     static let speedRange: ClosedRange<Double> = 0.7...1.5
 
+    static func clampedPlaybackRate(_ rate: Double) -> Double {
+        min(max(rate, speedRange.lowerBound), speedRange.upperBound)
+    }
+
     /// The speeds the reader offers (playback bar, library default, lock screen): 0.7x...1.5x in
     /// 0.1x steps. The ONE list.
     static let speedSteps: [Double] = (7...15).map { Double($0) / 10 }
@@ -323,7 +327,7 @@ enum SpeechTuning {
     static func snappedSpeed(_ rate: Double) -> Double {
         guard rate.isFinite else { return 1.0 }
         let step = ((rate * 10).rounded() / 10)
-        return min(max(step, speedRange.lowerBound), speedRange.upperBound)
+        return clampedPlaybackRate(step)
     }
 
     private static func interpolate(_ multiplier: Double, _ value: (RatePoint) -> Double) -> Double {

@@ -407,7 +407,7 @@ final class PocketSpeechEngine: SpeechEngine {
         let unfinished = sentenceEnds.filter { $0 > played }.count
         if unfinished == 0 { return true }
         if unfinished >= config.maxLookAheadSentences { return false }
-        let playbackRate = max(rate, SpeechTuning.speedRange.lowerBound)
+        let playbackRate = SpeechTuning.clampedPlaybackRate(rate)
         let leadSeconds = Double(scheduledFrames - played) / (sampleRate * playbackRate)
         return leadSeconds < config.lookAheadSeconds
     }
