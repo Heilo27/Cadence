@@ -503,13 +503,13 @@ struct QAHDSessionTests {
 
         env.session.setHDVoiceEnabled(false)
         #expect(env.session.hdVoiceEnabled == false)
-        #expect(HDVoiceSettings().isEnabled == false)
+        #expect(HDVoiceSettings(defaults: env.defaults).isEnabled == false)
         #expect(env.session.playbackPhase == .synthesizing)       // Apple carries on
         #expect(env.session.isPlaying)
         #expect(hdBox.value?.isSpeaking == false)                 // HD is not talking over it
 
         env.session.setHDVoiceEnabled(true)
-        #expect(HDVoiceSettings().isEnabled == true)
+        #expect(HDVoiceSettings(defaults: env.defaults).isEnabled == true)
         #expect(env.session.playbackPhase != .synthesizing)       // installed: straight back to HD
         #expect(env.session.isPlaying)
         await env.tearDown()
@@ -541,7 +541,7 @@ struct QAHDSessionTests {
         #expect(FileManager.default.fileExists(atPath: HDVoiceModelStore.languageRoot(in: root).path) == false)
         #expect(env.session.playbackPhase == .synthesizing)       // Apple continues
         #expect(env.session.isPlaying)
-        let fresh = HDVoiceSettings()
+        let fresh = HDVoiceSettings(defaults: env.defaults)
         #expect(fresh.isAutoDownloadPaused == true)
         #expect(fresh.isEnabled == true)                          // delete is not "turn HD off"
         let gateAfter = HDDownloadGate.decide(enabled: fresh.isEnabled, installed: store.isInstalled,
@@ -557,13 +557,10 @@ struct QAHDSessionTests {
     // code (shouldUseHD, LibraryStore) starts reading the legacy "preferHDVoice" key again.
     @Test func aStoredLegacyPreferHDVoiceOffIsIgnoredAndHDNarrates() async throws {
         let key = "preferHDVoice"
-        let saved = UserDefaults.standard.object(forKey: key)
-        defer { if let saved { UserDefaults.standard.set(saved, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
-        UserDefaults.standard.set(false, forKey: key)
         let synth = QASynth()
         let env = try HDReadingSessionTests.Env(installModels: true, enabled: nil, hdEngineFactory: { _ in
             self.frozenEngine(synth)
-        })
+        }, storedDefaults: [key: false])
         try await env.loadAndPickBigChapter()
         env.session.play()
         #expect(env.session.hdVoiceEnabled == true)
@@ -713,19 +710,16 @@ struct QAHDCrashSentinelTests {
     // keep HD on. Red if the first forgiven death ever wrote a reason or flipped the switch.
     @MainActor
     @Test func afterAForgivenBackgroundDeathARealSessionShowsNoNoticeAndHDIsOn() async throws {
-        let ud = UserDefaults.standard
-        let extra = [HDVoiceSettings.inBackgroundKey, HDVoiceSettings.ambiguousDeathsKey]
-        let savedExtra = extra.map { ($0, ud.object(forKey: $0)) }
-        defer { for (k, v) in savedExtra { if let v { ud.set(v, forKey: k) } else { ud.removeObject(forKey: k) } } }
         let env = try HDReadingSessionTests.Env(installModels: true, enabled: nil, hdEngineFactory: { _ in
             PocketSpeechEngine(synthesizer: QASynth(), aligner: nil, output: QAFrozenOutput(),
                                notificationCenter: NotificationCenter(), isInBackground: { false })
         })
-        HDVoiceSettings().setAppInBackground(true)
-        HDVoiceSettings().beginAttempt()
-        #expect(HDVoiceSettings().recoverFromCrashIfNeeded() == true)   // the Bool CadenceApp discards
+        HDVoiceSettings(defaults: env.defaults).setAppInBackground(true)
+        HDVoiceSettings(defaults: env.defaults).beginAttempt()
+        #expect(HDVoiceSettings(defaults: env.defaults).recoverFromCrashIfNeeded() == true)   // the Bool CadenceApp discards
         let session2 = ReadingSession(book: env.session.book, context: ModelContext(env.container), library: env.library,
-                                      notificationCenter: NotificationCenter(), hdStore: env.session.hdStore)
+                                      notificationCenter: NotificationCenter(), hdStore: env.session.hdStore,
+                                      hdSettings: env.settings, hdDownloader: env.downloader)
         #expect(session2.hdNotice == nil)
         #expect(session2.hdVoiceEnabled == true)
         await env.tearDown()

@@ -319,24 +319,22 @@ struct HDSingleSwitchTests {
 
     /// A `preferHDVoice` stored by an earlier build must not turn HD off.
     @Test func aStoredPreferHDVoiceIsIgnored() throws {
-        UserDefaults.standard.set(false, forKey: "preferHDVoice")
-        defer { UserDefaults.standard.removeObject(forKey: "preferHDVoice") }
-        let env = try HDReadingSessionTests.Env(installModels: false, enabled: nil)
+        let env = try HDReadingSessionTests.Env(installModels: false, enabled: nil, storedDefaults: ["preferHDVoice": false])
         #expect(env.session.hdVoiceEnabled)
         #expect(env.settings.isEnabled)
-        #expect(UserDefaults.standard.object(forKey: HDVoiceSettings.enabledKey) == nil)   // default untouched
+        #expect(env.defaults.object(forKey: HDVoiceSettings.enabledKey) == nil)   // default untouched
     }
 
     /// The library toggle and the reader's toggle write the same key, so either one is seen by the other.
     @Test func theLibraryToggleAndTheReaderToggleDriveTheSameSwitch() throws {
         let env = try HDReadingSessionTests.Env(installModels: false, enabled: nil)
-        HDVoiceAutoDownloader.shared.setHDEnabled(false)                       // what the library toggle calls
-        #expect(UserDefaults.standard.object(forKey: HDVoiceSettings.enabledKey) as? Bool == false)
-        #expect(HDVoiceSettings().isEnabled == false)
+        env.downloader.setHDEnabled(false)                                     // what the library toggle calls
+        #expect(env.defaults.object(forKey: HDVoiceSettings.enabledKey) as? Bool == false)
+        #expect(HDVoiceSettings(defaults: env.defaults).isEnabled == false)
         env.session.setHDVoiceEnabled(true)                                    // what the reader toggle calls
-        #expect(UserDefaults.standard.object(forKey: HDVoiceSettings.enabledKey) as? Bool == true)
+        #expect(env.defaults.object(forKey: HDVoiceSettings.enabledKey) as? Bool == true)
         #expect(env.session.hdVoiceEnabled)
-        #expect(HDVoiceSettings().isEnabled)
+        #expect(HDVoiceSettings(defaults: env.defaults).isEnabled)
     }
 }
 

@@ -4,43 +4,34 @@ import FluidAudio
 import SwiftData
 @testable import Cadence
 
-/// Session-level HD routing. HDVoiceSettings and the model root inside ReadingSession are not
-/// injectable, so these tests save/restore the host app's UserDefaults keys and fake an
-/// installed model layout under the real HDVoice root (refusing to run if real models exist).
+/// Session-level HD routing. Every Env owns its model root, its UserDefaults suite, its
+/// HDVoiceSettings and its HDVoiceAutoDownloader and hands them to the session, so suites running
+/// in parallel never share HD state and the host app's real models and defaults are never touched.
 /// Engine observed through playbackPhase: Apple -> .synthesizing, HD -> .preparingVoice.
 @Suite(.serialized) @MainActor
 struct HDReadingSessionTests {
 
-    nonisolated static let keys = [HDVoiceSettings.enabledKey, HDVoiceSettings.attemptDepthKey,
-                               HDVoiceSettings.autoDisabledReasonKey, HDVoiceSettings.lastFailureKey,
-                               HDVoiceSettings.cellularDownloadKey, HDVoiceSettings.autoDownloadPausedKey]
+    struct RefusedRealModelsRoot: Error {}
 
     @MainActor final class Env {
         let container: ModelContainer
         let library = LibraryStore()
         let session: ReadingSession
         let epub: URL
-        let fakeModelsRoot: URL?
-        let saved: [String: Any?]
-        let settings = HDVoiceSettings()   // .standard, same store the session reads
+        let modelsRoot: URL
+        let ownsModelsRoot: Bool
+        let defaultsSuite: String
+        let defaults: UserDefaults
+        let settings: HDVoiceSettings
+        let downloader: HDVoiceAutoDownloader
         nonisolated static let fakeMarker = ".cadence-test-fake-models"
 
-        /// Ours if it carries the marker, or (left by a build from before the marker existed)
-        /// if no file in it is bigger than the 1-byte stand-ins. Real models are hundreds of MB.
-        nonisolated static func isLeftoverFake(_ root: URL) -> Bool {
-            let fm = FileManager.default
-            guard fm.fileExists(atPath: root.path) else { return false }
-            if fm.fileExists(atPath: root.appendingPathComponent(fakeMarker).path) { return true }
-            let files = fm.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey])
-            for case let url as URL in files ?? FileManager.DirectoryEnumerator() {
-                let v = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-                if v?.isRegularFile == true, (v?.fileSize ?? .max) > 16 { return false }
-            }
-            return true
-        }
-
         /// The file layout `HDVoiceModelStore` accepts as installed, with 1-byte stand-ins.
+        /// Refuses the app's real model root.
         static func writeFakeModels(into root: URL) throws {
+            guard root.standardizedFileURL.path != HDVoiceModelStore.defaultRoot.standardizedFileURL.path else {
+                throw RefusedRealModelsRoot()
+            }
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             try Data().write(to: root.appendingPathComponent(fakeMarker))
             let lang = HDVoiceModelStore.languageRoot(in: root)
@@ -53,25 +44,33 @@ struct HDReadingSessionTests {
         }
 
         init(installModels: Bool, enabled: Bool?, notificationCenter: NotificationCenter = .default,
-             hdStore: HDVoiceModelStore = .shared,
-             hdEngineFactory: ((HDVoiceModelStore) -> PocketSpeechEngine)? = nil) throws {
-            saved = Dictionary(uniqueKeysWithValues: HDReadingSessionTests.keys.map { ($0, UserDefaults.standard.object(forKey: $0)) })
-            for k in HDReadingSessionTests.keys { UserDefaults.standard.removeObject(forKey: k) }
-            if let enabled { UserDefaults.standard.set(enabled, forKey: HDVoiceSettings.enabledKey) }
+             hdStore: HDVoiceModelStore? = nil,
+             hdEngineFactory: ((HDVoiceModelStore) -> PocketSpeechEngine)? = nil,
+             hdSettingsEngineFactory: ((HDVoiceModelStore, HDVoiceSettings) -> PocketSpeechEngine)? = nil,
+             storedDefaults: [String: Any] = [:]) throws {
+            let suite = "cadence.test.hd.\(UUID().uuidString)"
+            let suiteDefaults = try #require(UserDefaults(suiteName: suite))
+            suiteDefaults.removePersistentDomain(forName: suite)
+            defaultsSuite = suite
+            defaults = suiteDefaults
+            settings = HDVoiceSettings(defaults: suiteDefaults)
+            for (key, value) in storedDefaults { suiteDefaults.set(value, forKey: key) }
+            if let enabled { suiteDefaults.set(enabled, forKey: HDVoiceSettings.enabledKey) }
 
-            var created: URL?
+            let root = hdStore?.rootDirectory
+                ?? FileManager.default.temporaryDirectory.appendingPathComponent("cadence-hd-\(UUID().uuidString)", isDirectory: true)
+            modelsRoot = root
+            ownsModelsRoot = hdStore == nil
             if installModels {
-                let root = HDVoiceModelStore.defaultRoot
-                // A host that crashed mid-test leaves its fake models behind (tearDown never
-                // ran), and the guard below would then fail every later run. Wipe what is
-                // provably ours; anything else is real and is never touched.
-                if Self.isLeftoverFake(root) { try FileManager.default.removeItem(at: root) }
-                try #require(!FileManager.default.fileExists(atPath: root.path), "real HD models present; refusing to touch them")
-                // Marker first (inside writeFakeModels), so a crash at any later point still leaves a wipeable directory.
+                try #require(root.standardizedFileURL.path != HDVoiceModelStore.defaultRoot.standardizedFileURL.path,
+                             "real HD models root; refusing to touch it")
+                try #require(!FileManager.default.fileExists(atPath: root.path), "fresh test root already exists")
                 try Self.writeFakeModels(into: root)
-                created = root
             }
-            fakeModelsRoot = created
+            let store = hdStore ?? HDVoiceModelStore(rootDirectory: root)
+            downloader = HDVoiceAutoDownloader(store: store, settings: settings)
+            let scoped = settings
+            let factory = hdEngineFactory ?? hdSettingsEngineFactory.map { make in { store in make(store, scoped) } }
 
             let samples = try #require(Bundle.main.url(forResource: "SampleBooks", withExtension: nil))
             let candidates = try FileManager.default.contentsOfDirectory(at: samples, includingPropertiesForKeys: [.fileSizeKey])
@@ -89,8 +88,9 @@ struct HDReadingSessionTests {
             let book = Book(title: "HD Test", author: "QA", storedFilename: name)
             context.insert(book)
             session = ReadingSession(book: book, context: context, library: library,
-                                     notificationCenter: notificationCenter, hdStore: hdStore,
-                                     hdEngineFactory: hdEngineFactory)
+                                     notificationCenter: notificationCenter, hdStore: store,
+                                     hdSettings: settings, hdDownloader: downloader,
+                                     hdEngineFactory: factory)
         }
 
         func loadAndPickBigChapter() async throws {
@@ -107,8 +107,8 @@ struct HDReadingSessionTests {
             let deadline = ContinuousClock.now + .seconds(5)
             while settings.attemptDepth > 0, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(20)) }
             try? FileManager.default.removeItem(at: epub)
-            if let fakeModelsRoot { try? FileManager.default.removeItem(at: fakeModelsRoot) }
-            for (k, v) in saved { if let v { UserDefaults.standard.set(v, forKey: k) } else { UserDefaults.standard.removeObject(forKey: k) } }
+            if ownsModelsRoot { try? FileManager.default.removeItem(at: modelsRoot) }
+            defaults.removePersistentDomain(forName: defaultsSuite)
         }
     }
 
@@ -143,8 +143,8 @@ struct HDReadingSessionTests {
         // AVAudioEngine, which on the simulator can block the main thread for good in the
         // audio daemon ("fetchWorkgroup: RPC timeout").
         let output = InterruptionOutput()
-        let env = try Env(installModels: true, enabled: true, hdEngineFactory: { store in
-            PocketSpeechEngine(synthesizer: FluidPocketSynthesizer(directory: store.rootDirectory),
+        let env = try Env(installModels: true, enabled: true, hdSettingsEngineFactory: { store, settings in
+            PocketSpeechEngine(synthesizer: FluidPocketSynthesizer(directory: store.rootDirectory, settings: settings),
                                aligner: nil, output: output)
         })
         try await env.loadAndPickBigChapter()
@@ -156,7 +156,7 @@ struct HDReadingSessionTests {
         while env.session.hdNotice == nil, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
         let notice = try #require(env.session.hdNotice, "HD never reported a failure")
         #expect(notice.hasPrefix("HD Voice"))
-        #expect(UserDefaults.standard.string(forKey: HDVoiceSettings.lastFailureKey) == notice)
+        #expect(env.defaults.string(forKey: HDVoiceSettings.lastFailureKey) == notice)
         #expect(env.session.playbackPhase == .synthesizing)       // continued on Apple, not idle/silent
         #expect(env.session.isPlaying)
         #expect(env.session.highlightedTokenIndex >= 7)           // never rewound
@@ -164,7 +164,8 @@ struct HDReadingSessionTests {
         #expect(env.settings.isEnabled)                           // a runtime failure does not flip the user's switch
 
         // a persisted notice is what a new session shows
-        let reopened = ReadingSession(book: env.session.book, context: ModelContext(env.container), library: LibraryStore())
+        let reopened = ReadingSession(book: env.session.book, context: ModelContext(env.container), library: LibraryStore(),
+                                      hdStore: env.session.hdStore, hdSettings: env.settings, hdDownloader: env.downloader)
         #expect(reopened.hdNotice == notice)
 
         // no HD retry in the same session
@@ -188,8 +189,8 @@ struct HDReadingSessionTests {
     // Red if activeEngineName goes back to reporting only AppleSpeechEngine.voiceInfo.
     @Test func theBadgeNamesTheEngineActuallySpeaking() async throws {
         let output = InterruptionOutput()
-        let env = try Env(installModels: true, enabled: true, hdEngineFactory: { store in
-            PocketSpeechEngine(synthesizer: FluidPocketSynthesizer(directory: store.rootDirectory),
+        let env = try Env(installModels: true, enabled: true, hdSettingsEngineFactory: { store, settings in
+            PocketSpeechEngine(synthesizer: FluidPocketSynthesizer(directory: store.rootDirectory, settings: settings),
                                aligner: nil, output: output)
         })
         try await env.loadAndPickBigChapter()
